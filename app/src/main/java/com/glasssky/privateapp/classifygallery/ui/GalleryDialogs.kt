@@ -111,7 +111,7 @@ fun TagPickerDialog(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    label = { Text("鎼滅储鏍囩") },
+                    label = { Text("搜索标签") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -138,7 +138,7 @@ fun TagPickerDialog(
                             onClick = { groupMenuExpanded = true },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(snapshot.tagGroups.firstOrNull { it.id == selectedGroupId }?.name ?: "榛樿")
+                            Text(snapshot.tagGroups.firstOrNull { it.id == selectedGroupId }?.name ?: "默认")
                             Spacer(Modifier.width(8.dp))
                             Icon(Icons.Rounded.ExpandMore, contentDescription = null)
                         }
@@ -164,7 +164,7 @@ fun TagPickerDialog(
                         OutlinedTextField(
                             value = newTagName,
                             onValueChange = { newTagName = it },
-                            label = { Text("鏂板缓鏍囩") },
+                            label = { Text("新建标签") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -181,7 +181,7 @@ fun TagPickerDialog(
                             },
                             enabled = newTagName.isNotBlank(),
                         ) {
-                            Text("鍒涘缓")
+                            Text("创建")
                         }
                     }
                     Row(
@@ -217,12 +217,12 @@ fun TagPickerDialog(
         },
         confirmButton = {
             TextButton(onClick = { onSave(selected) }) {
-                Text("淇濆瓨")
+                Text("保存")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("鍙栨秷")
+                Text("取消")
             }
         },
     )
@@ -293,7 +293,7 @@ fun TagManagementDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("鏍囩绠＄悊") },
+        title = { Text("标签管理") },
         text = {
             Column(
                 modifier = Modifier
@@ -323,7 +323,7 @@ fun TagManagementDialog(
                         },
                         enabled = newGroupName.isNotBlank(),
                     ) {
-                        Text("鍒涘缓")
+                        Text("创建")
                     }
                 }
                 snapshot.groupedTags().forEach { section ->
@@ -344,7 +344,7 @@ fun TagManagementDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("鍏抽棴")
+                Text("关闭")
             }
         },
     )
@@ -356,7 +356,7 @@ fun TagManagementDialog(
                 actions = buildList {
                     add("重命名" to { renameTarget = currentTarget })
                     if (!currentTarget.group.isDefault) {
-                        add("鍒犻櫎" to { onDeleteGroup(currentTarget.group.id) })
+                        add("删除" to { onDeleteGroup(currentTarget.group.id) })
                     }
                 },
                 onDismiss = { target = null },
@@ -373,7 +373,7 @@ fun TagManagementDialog(
                 actions = listOf(
                     "重命名" to { renameTarget = currentTarget },
                     "修改组" to { moveTarget = currentTarget.tag },
-                    "鍒犻櫎" to { onDeleteTag(currentTarget.tag.id) },
+                    "删除" to { onDeleteTag(currentTarget.tag.id) },
                 ),
                 onDismiss = { target = null },
                 onActionChosen = {
@@ -388,9 +388,9 @@ fun TagManagementDialog(
 
     when (val currentRename = renameTarget) {
         is TagManagementTarget.Group -> NameInputDialog(
-            title = "閲嶅懡鍚嶆爣绛剧粍",
+            title = "重命名标签组",
             hint = "输入新的标签组名称",
-            confirmText = "淇濆瓨",
+            confirmText = "保存",
             initialValue = currentRename.group.name,
             onDismiss = { renameTarget = null },
             onConfirm = {
@@ -401,8 +401,8 @@ fun TagManagementDialog(
 
         is TagManagementTarget.Tag -> NameInputDialog(
             title = "重命名标签",
-            hint = "杈撳叆鏂扮殑鏍囩鍚嶇О",
-            confirmText = "淇濆瓨",
+            hint = "输入新的标签名称",
+            confirmText = "保存",
             initialValue = currentRename.tag.name,
             onDismiss = { renameTarget = null },
             onConfirm = {
@@ -530,12 +530,12 @@ fun MoveTagDialog(
         },
         confirmButton = {
             TextButton(onClick = { onMove(selectedGroupId) }) {
-                Text("淇濆瓨")
+                Text("保存")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("鍙栨秷")
+                Text("取消")
             }
         },
     )
@@ -588,9 +588,9 @@ fun CopyToAlbumSheet(
 
     if (showCreateDialog) {
         NameInputDialog(
-            title = "鏂板缓鍥鹃泦",
-            hint = "杈撳叆鍥鹃泦鍚嶇О",
-            confirmText = "鍒涘缓",
+            title = "新建图集",
+            hint = "输入图集名称",
+            confirmText = "创建",
             onDismiss = { showCreateDialog = false },
             onConfirm = {
                 onCopyToAlbum(it)
@@ -632,8 +632,8 @@ fun NewAlbumCard(
                 Icon(Icons.Rounded.Add, contentDescription = null, tint = Color(0xFF555555))
             }
         }
-        Text("鏂板缓鍥鹃泦", fontWeight = FontWeight.Medium)
-        Text("鍒涘缓", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text("新建图集", fontWeight = FontWeight.Medium)
+        Text("创建", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -669,7 +669,7 @@ fun NameInputDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("鍙栨秷")
+                Text("取消")
             }
         },
     )
@@ -694,7 +694,7 @@ fun ConfirmDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("鍙栨秷")
+                Text("取消")
             }
         },
     )
@@ -725,7 +725,7 @@ fun ActionChoiceDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("鍏抽棴")
+                Text("关闭")
             }
         },
     )
@@ -738,7 +738,7 @@ fun InfoDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("璇︾粏淇℃伅") },
+        title = { Text("详细信息") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -754,7 +754,7 @@ fun InfoDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("鍏抽棴")
+                Text("关闭")
             }
         },
     )

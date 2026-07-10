@@ -77,7 +77,9 @@ fun Filmstrip(
             .background(Color.Black.copy(alpha = 0.28f)),
     ) {
         val slotWidth = 50.dp
-        val state = rememberLazyListState()
+        val state = rememberLazyListState(
+            initialFirstVisibleItemIndex = currentIndex.coerceIn(items.indices),
+        )
         val sidePadding = ((maxWidth - slotWidth) / 2).coerceAtLeast(0.dp)
 
         LaunchedEffect(currentIndex) {
@@ -215,7 +217,7 @@ fun MediaGridCell(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.OpenInFull,
-                    contentDescription = "鏌ョ湅",
+                    contentDescription = "查看",
                     tint = Color.White,
                     modifier = Modifier.size(18.dp),
                 )
@@ -272,7 +274,7 @@ fun SelectionCornerButton(
         if (selected) {
             Icon(
                 imageVector = Icons.Rounded.Check,
-                contentDescription = "宸查€夋嫨",
+                contentDescription = "已选择",
                 tint = Color.White,
                 modifier = Modifier.size(18.dp),
             )

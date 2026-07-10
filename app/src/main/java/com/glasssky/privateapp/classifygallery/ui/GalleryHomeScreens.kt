@@ -77,9 +77,9 @@ fun HomeScreen(
         topBar = {
             HomeMainTopBar(
                 title = when (currentTab) {
-                    BottomTab.Images -> "鍥剧墖"
-                    BottomTab.Albums -> "鍥鹃泦"
-                    BottomTab.Categories -> "鍒嗙被"
+                    BottomTab.Images -> "图片"
+                    BottomTab.Albums -> "图集"
+                    BottomTab.Categories -> "分类"
                 },
                 onImportMigration = onImportMigration,
                 onExportMigration = onExportMigration,
@@ -195,7 +195,7 @@ fun ImagesScreen(
                     onClick = { item ->
                         val index = items.indexOf(item)
                         if (index >= 0) {
-                            onOpenDetail(items, index, "鍥剧墖")
+                            onOpenDetail(items, index, "图片")
                         }
                     },
                     onLongClick = {},
@@ -293,7 +293,7 @@ fun CategoriesScreen(
             onToggleExpanded = { searchExpanded = !searchExpanded },
             onOpenAnyPicker = { anyDialog = true },
             onOpenAllPicker = { allDialog = true },
-            onViewResults = { onOpenSearchResults(results, "鏍囩鏌ョ湅") },
+            onViewResults = { onOpenSearchResults(results, "标签查看") },
         )
 
         OutlinedButton(
@@ -302,10 +302,10 @@ fun CategoriesScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp),
         ) {
-            Text("鏍囩绠＄悊")
+            Text("标签管理")
         }
 
-        SectionTitle(title = "鍒嗙被鍥鹃泦")
+        SectionTitle(title = "分类图集")
         CategoryGrid(
             categories = primaryCategories,
             onOpenCategory = onOpenCategory,
@@ -325,7 +325,7 @@ fun CategoriesScreen(
 
     if (anyDialog) {
         TagPickerDialog(
-            title = "瀛樺湪",
+            title = "存在",
             snapshot = snapshot,
             initialSelected = anyTags,
             onDismiss = { anyDialog = false },

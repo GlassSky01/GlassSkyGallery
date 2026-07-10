@@ -86,7 +86,7 @@ fun Modifier.albumRangeSelectionGesture(
     gapPx: Float,
     listState: LazyListState,
     selectedIds: Set<Long>,
-    rowIndexForVisibleItem: (Int) -> Int? = { it },
+    itemStartIndexForVisibleItem: (Int) -> Int? = { visibleIndex -> visibleIndex * columns },
     onAutoScroll: (Float) -> Unit = {},
     onSelectionModeChange: (Boolean) -> Unit,
     onSelectedIdsChange: (Set<Long>) -> Unit,
@@ -100,7 +100,7 @@ fun Modifier.albumRangeSelectionGesture(
     val currentItems by rememberUpdatedState(items)
     val currentColumns by rememberUpdatedState(columns)
     val currentSelectedIds by rememberUpdatedState(selectedIds)
-    val currentRowIndexForVisibleItem by rememberUpdatedState(rowIndexForVisibleItem)
+    val currentItemStartIndexForVisibleItem by rememberUpdatedState(itemStartIndexForVisibleItem)
     val currentOnAutoScroll by rememberUpdatedState(onAutoScroll)
     val currentOnSelectionModeChange by rememberUpdatedState(onSelectionModeChange)
     val currentOnSelectedIdsChange by rememberUpdatedState(onSelectedIdsChange)
@@ -123,7 +123,7 @@ fun Modifier.albumRangeSelectionGesture(
                 gapPx = gapPx,
                 listState = listState,
                 itemCount = itemsSnapshot.size,
-                rowIndexForVisibleItem = currentRowIndexForVisibleItem,
+                itemStartIndexForVisibleItem = currentItemStartIndexForVisibleItem,
             ) ?: return@awaitEachGesture
 
             val baseSelection = if (currentSelectionMode) currentSelectedIds else emptySet()
@@ -137,7 +137,7 @@ fun Modifier.albumRangeSelectionGesture(
                 gapPx = gapPx,
                 listState = listState,
                 itemCount = itemsSnapshot.size,
-                rowIndexForVisibleItem = currentRowIndexForVisibleItem,
+                itemStartIndexForVisibleItem = currentItemStartIndexForVisibleItem,
             ) ?: return@awaitEachGesture
 
             currentOnSelectionModeChange(true)
@@ -174,7 +174,7 @@ fun Modifier.albumRangeSelectionGesture(
                     gapPx = gapPx,
                     listState = listState,
                     itemCount = itemsSnapshot.size,
-                    rowIndexForVisibleItem = currentRowIndexForVisibleItem,
+                    itemStartIndexForVisibleItem = currentItemStartIndexForVisibleItem,
                 ) ?: continue
 
                 if (currentIndex != lastIndex) {
@@ -243,7 +243,7 @@ private suspend fun AwaitPointerEventScope.awaitRangeSelectionStart(
     gapPx: Float,
     listState: LazyListState,
     itemCount: Int,
-    rowIndexForVisibleItem: (Int) -> Int?,
+    itemStartIndexForVisibleItem: (Int) -> Int?,
 ): RangeSelectionStart? {
     val touchSlop = viewConfiguration.touchSlop
     val longPressDeadline = firstDown.uptimeMillis + viewConfiguration.longPressTimeoutMillis.toLong()
@@ -276,7 +276,7 @@ private suspend fun AwaitPointerEventScope.awaitRangeSelectionStart(
                 gapPx = gapPx,
                 listState = listState,
                 itemCount = itemCount,
-                rowIndexForVisibleItem = rowIndexForVisibleItem,
+                itemStartIndexForVisibleItem = itemStartIndexForVisibleItem,
             ) ?: continue
             if (!selectionMode) return RangeSelectionStart(currentIndex = startIndex)
             if (currentIndex != startIndex) return RangeSelectionStart(currentIndex = currentIndex)
@@ -313,7 +313,7 @@ private fun resolveAlbumGridIndex(
     gapPx: Float,
     listState: LazyListState,
     itemCount: Int,
-    rowIndexForVisibleItem: (Int) -> Int?,
+    itemStartIndexForVisibleItem: (Int) -> Int?,
 ): Int? {
     val visibleItems = listState.layoutInfo.visibleItemsInfo
     val rowInfo = visibleItems.firstOrNull { info ->
@@ -324,8 +324,7 @@ private fun resolveAlbumGridIndex(
         position.y >= visibleItems.last().offset + visibleItems.last().size -> visibleItems.last()
         else -> return null
     }
-    val rowIndex = rowIndexForVisibleItem(rowInfo.index) ?: return null
-    val rowStart = rowIndex * rowCount
+    val rowStart = itemStartIndexForVisibleItem(rowInfo.index) ?: return null
     val rowItemCount = (itemCount - rowStart).coerceIn(0, rowCount)
     if (rowItemCount <= 0) return null
 

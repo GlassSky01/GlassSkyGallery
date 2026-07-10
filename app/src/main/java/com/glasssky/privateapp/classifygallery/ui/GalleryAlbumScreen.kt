@@ -169,7 +169,7 @@ fun AlbumScreen(
                 modifier = Modifier
                     .padding(innerPadding)
                     .fillMaxSize(),
-                title = "杩欓噷杩樻槸绌虹殑",
+                title = "这里还是空的",
                 body = "当前图集中没有图片或视频。",
                 actionText = null,
                 onAction = null,
@@ -274,11 +274,11 @@ fun AlbumScreen(
 
     if (showTagActionDialog) {
         ActionChoiceDialog(
-            title = "鍒嗙被",
+            title = "分类",
             actions = listOf(
-                "閫夋嫨鍒嗙被" to { tagMode = TagMutationMode.Replace },
-                "澧炲姞鍒嗙被" to { tagMode = TagMutationMode.Add },
-                "鍑忓皯鍒嗙被" to { tagMode = TagMutationMode.Remove },
+                "选择分类" to { tagMode = TagMutationMode.Replace },
+                "增加分类" to { tagMode = TagMutationMode.Add },
+                "减少分类" to { tagMode = TagMutationMode.Remove },
             ),
             onDismiss = { showTagActionDialog = false },
             onActionChosen = {
@@ -311,7 +311,7 @@ fun AlbumScreen(
 
     if (showImportDialog) {
         TagPickerDialog(
-            title = "瀵煎叆",
+            title = "导入",
             snapshot = snapshot,
             initialSelected = emptySet(),
             onDismiss = { showImportDialog = false },
@@ -329,8 +329,8 @@ fun AlbumScreen(
     if (showRenameDialog) {
         NameInputDialog(
             title = "重命名图集",
-            hint = "杈撳叆鏂扮殑鍥鹃泦鍚嶇О",
-            confirmText = "淇濆瓨",
+            hint = "输入新的图集名称",
+            confirmText = "保存",
             initialValue = title,
             onDismiss = { showRenameDialog = false },
             onConfirm = {
@@ -355,7 +355,7 @@ fun AlbumScreen(
         ConfirmDialog(
             title = "删除所选内容",
             body = "确认删除这 ${selectedItems.size} 项吗？",
-            confirmText = "鍒犻櫎",
+            confirmText = "删除",
             onDismiss = { showDeleteDialog = false },
             onConfirm = {
                 onDeleteItems(selectedItems, "已删除所选项目")

@@ -112,7 +112,7 @@ fun MediaDetailScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .statusBarsPadding(),
-                        timestamp = detailInfo["淇濆瓨鏃堕棿"] ?: title,
+                        timestamp = detailInfo["保存时间"] ?: title,
                         onBack = onBack,
                     )
                 }
@@ -186,7 +186,7 @@ fun MediaDetailScreen(
 
     if (showTagDialog) {
         TagPickerDialog(
-            title = "鍒嗙被",
+            title = "分类",
             snapshot = snapshot,
             initialSelected = currentTags,
             onDismiss = { showTagDialog = false },
@@ -200,7 +200,7 @@ fun MediaDetailScreen(
     }
     if (showImportDialog) {
         TagPickerDialog(
-            title = "瀵煎叆",
+            title = "导入",
             snapshot = snapshot,
             initialSelected = emptySet(),
             onDismiss = { showImportDialog = false },
@@ -217,7 +217,7 @@ fun MediaDetailScreen(
             title = "重命名",
             hint = "输入新的名称",
             initialValue = currentItem.displayName.substringBeforeLast('.'),
-            confirmText = "淇濆瓨",
+            confirmText = "保存",
             onDismiss = { showRenameDialog = false },
             onConfirm = {
                 onRenameItem(currentItem, it)
@@ -243,9 +243,9 @@ fun MediaDetailScreen(
     }
     if (showDeleteDialog) {
         ConfirmDialog(
-            title = "鍒犻櫎褰撳墠鍥剧墖",
-            body = "纭鍒犻櫎杩欏紶鍥剧墖鍚楋紵",
-            confirmText = "鍒犻櫎",
+            title = "删除当前图片",
+            body = "确认删除这张图片吗？",
+            confirmText = "删除",
             onDismiss = { showDeleteDialog = false },
             onConfirm = {
                 val currentIndex = currentPage

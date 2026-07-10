@@ -81,7 +81,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onImport = viewModel::importMedia,
                     onImportMigration = { importMigrationLauncher.launch(arrayOf("application/zip", "*/*")) },
                     onExportMigration = {
-                        exportMigrationLauncher.launch(defaultZipName("鍒嗙被鍥惧簱杩佺Щ"))
+                        exportMigrationLauncher.launch(defaultZipName("分类图库迁移"))
                     },
                     onUpdateColumns = viewModel::updateImageColumns,
                     onSearchAnyChange = viewModel::setSearchAny,

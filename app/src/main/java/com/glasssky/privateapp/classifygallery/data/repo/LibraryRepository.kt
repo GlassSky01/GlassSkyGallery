@@ -19,6 +19,7 @@ import com.glasssky.privateapp.classifygallery.data.model.compareByChinese
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -65,18 +66,6 @@ class LibraryRepository(
                     entry.value.map { it.tagId }.toSet()
                 }
                 val albumCoverMap = albumCovers.associate { it.albumKey to it.mediaId }
-                val validLibraryIds = libraryMedia.map { it.id }
-                if (validLibraryIds.isEmpty()) {
-                    dao.deleteAllMediaTags()
-                } else {
-                    dao.deleteTagsForMissingMedia(validLibraryIds)
-                }
-                val validDeviceIds = deviceMedia.map { it.id }
-                if (validDeviceIds.isEmpty()) {
-                    dao.deleteAllAlbumCovers()
-                } else {
-                    dao.deleteAlbumCoversForMissingMedia(validDeviceIds)
-                }
                 LibrarySnapshot(
                     deviceMedia = deviceMedia.sortedByDescending { it.sortTimestamp },
                     libraryMedia = libraryMedia.sortedByDescending { it.sortTimestamp },
@@ -90,8 +79,20 @@ class LibraryRepository(
         }
         .flowOn(Dispatchers.IO)
 
-    suspend fun refresh() {
+    suspend fun refresh() = withContext(Dispatchers.IO) {
         ensureDefaultGroupId()
+        val validLibraryIds = scanLibraryMedia().map { it.id }
+        if (validLibraryIds.isEmpty()) {
+            dao.deleteAllMediaTags()
+        } else {
+            dao.deleteTagsForMissingMedia(validLibraryIds)
+        }
+        val validDeviceIds = scanDeviceMedia().map { it.id }
+        if (validDeviceIds.isEmpty()) {
+            dao.deleteAllAlbumCovers()
+        } else {
+            dao.deleteAlbumCoversForMissingMedia(validDeviceIds)
+        }
         refreshSignal.value += 1
     }
 
@@ -259,7 +260,7 @@ class LibraryRepository(
                 zip.closeEntry()
 
                 state.media.forEach { item ->
-                    zip.putNextEntry(ZipEntry(migrationArchivePath(item)))
+                    zip.putNextEntry(mediaZipEntry(migrationArchivePath(item), item.dateModified))
                     context.contentResolver.openInputStream(item.uri)?.use { input ->
                         input.copyTo(zip)
                     } ?: throw IOException("无法读取 ${item.displayName}")
@@ -273,6 +274,9 @@ class LibraryRepository(
         val groupIdCache = mutableMapOf<String, Long>()
         val tagIdCache = mutableMapOf<String, Long>()
         val importedArchiveIds = mutableMapOf<String, Long>()
+        val existingLibrary = scanLibraryMedia()
+        val existingByFingerprint = existingLibrary.associateBy(::mediaFingerprint).toMutableMap()
+        var existingBySha256: MutableMap<String, Long>? = null
         var manifest: MigrationManifest? = null
 
         context.contentResolver.openInputStream(sourceUri)?.use { source ->
@@ -282,18 +286,49 @@ class LibraryRepository(
                     if (!entry.isDirectory) {
                         if (entry.name == "manifest.json") {
                             manifest = parseMigrationManifest(zip.readBytes().toString(Charsets.UTF_8))
+                            if (manifest?.media.orEmpty().any { !it.sha256.isNullOrBlank() }) {
+                                existingBySha256 = existingLibrary.mapNotNull { item ->
+                                    contentSha256(item.uri)?.let { hash -> hash to item.id }
+                                }.toMap().toMutableMap()
+                            }
                         } else {
                             val currentManifest = manifest
                                 ?: throw IOException("迁移包缺少 manifest.json")
-                            val mediaEntry = currentManifest.media.firstOrNull { it.archivePath == entry.name }
+                            val manifestEntry = currentManifest.media.firstOrNull { it.archivePath == entry.name }
                                 ?: throw IOException("迁移包中存在未登记的媒体：${entry.name}")
-                            val importedMediaId = importMigrationMediaEntry(
-                                zip = zip,
-                                mediaEntry = mediaEntry,
-                                groupIdCache = groupIdCache,
-                                tagIdCache = tagIdCache,
-                            )
-                            importedArchiveIds[entry.name] = importedMediaId
+                            val mediaEntry = if (manifestEntry.dateModified > 0L || entry.time <= 0L) {
+                                manifestEntry
+                            } else {
+                                manifestEntry.copy(dateModified = entry.time)
+                            }
+                            val existingId = mediaEntry.sha256
+                                ?.let { existingBySha256?.get(it) }
+                                ?: existingByFingerprint[migrationFingerprint(mediaEntry)]?.id
+                            val resolvedMediaId = if (existingId != null) {
+                                appendTagsToMediaIds(
+                                    listOf(existingId),
+                                    resolveMigrationTagIds(
+                                        mediaEntry.tags,
+                                        groupIdCache,
+                                        tagIdCache,
+                                    ),
+                                )
+                                existingId
+                            } else {
+                                importMigrationMediaEntry(
+                                    zip = zip,
+                                    mediaEntry = mediaEntry,
+                                    groupIdCache = groupIdCache,
+                                    tagIdCache = tagIdCache,
+                                ).also { importedId ->
+                                    mediaEntry.sha256?.let { hash ->
+                                        existingBySha256?.set(hash, importedId)
+                                    }
+                                    existingByFingerprint[migrationFingerprint(mediaEntry)] =
+                                        migrationMediaItem(mediaEntry, importedId)
+                                }
+                            }
+                            importedArchiveIds[entry.name] = resolvedMediaId
                         }
                     }
                     zip.closeEntry()
@@ -322,7 +357,7 @@ class LibraryRepository(
                 zip.closeEntry()
 
                 items.forEach { item ->
-                    zip.putNextEntry(ZipEntry(selectedMediaArchivePath(item)))
+                    zip.putNextEntry(mediaZipEntry(selectedMediaArchivePath(item), item.dateModified))
                     context.contentResolver.openInputStream(item.uri)?.use { input ->
                         input.copyTo(zip)
                     } ?: throw IOException("无法读取 ${item.displayName}")
@@ -391,9 +426,7 @@ class LibraryRepository(
             } ?: throw IOException("无法写入 ${mediaEntry.displayName}")
             finalizePendingItem(targetUri, mediaEntry.dateModified)
             val mediaId = ContentUris.parseId(targetUri)
-            val tagIds = mediaEntry.tags.map { tag ->
-                ensureTagId(tag.name, tag.groupName, groupIdCache, tagIdCache)
-            }.toSet()
+            val tagIds = resolveMigrationTagIds(mediaEntry.tags, groupIdCache, tagIdCache)
             if (tagIds.isNotEmpty()) {
                 dao.replaceTagsForMedia(mediaId, tagIds)
             }
@@ -416,7 +449,11 @@ class LibraryRepository(
         val resolvedId = if (inserted != -1L) {
             inserted
         } else {
-            dao.findTagIdByName(name) ?: throw IOException("无法找到标签：$name")
+            val existingId = dao.findTagIdByName(name) ?: throw IOException("无法找到标签：$name")
+            if (dao.getTag(existingId)?.groupId != groupId) {
+                dao.moveTagToGroup(existingId, groupId)
+            }
+            existingId
         }
         tagIdCache[name] = resolvedId
         return resolvedId
@@ -504,6 +541,16 @@ class LibraryRepository(
         )
     }
 
+    private suspend fun resolveMigrationTagIds(
+        tags: List<MigrationTagEntry>,
+        groupIdCache: MutableMap<String, Long>,
+        tagIdCache: MutableMap<String, Long>,
+    ): Set<Long> {
+        return tags.map { tag ->
+            ensureTagId(tag.name, tag.groupName, groupIdCache, tagIdCache)
+        }.toSet()
+    }
+
     private suspend fun copyUri(
         sourceUri: Uri,
         targetRelativePath: String,
@@ -547,8 +594,42 @@ class LibraryRepository(
             item.width.toString(),
             item.height.toString(),
             item.dateTaken.toString(),
-            item.dateModified.toString(),
         ).joinToString("|")
+    }
+
+    private fun migrationFingerprint(item: MigrationMediaEntry): String {
+        return listOf(
+            item.displayName.lowercase(),
+            item.mimeType,
+            item.sizeBytes.toString(),
+            item.width.toString(),
+            item.height.toString(),
+            item.dateTaken.toString(),
+        ).joinToString("|")
+    }
+
+    private fun migrationMediaItem(item: MigrationMediaEntry, mediaId: Long): MediaItem {
+        val kind = if (item.mimeType.startsWith("video/")) MediaKind.Video else MediaKind.Image
+        val collection = if (kind == MediaKind.Video) {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        return MediaItem(
+            id = mediaId,
+            uri = ContentUris.withAppendedId(collection, mediaId),
+            displayName = item.displayName,
+            mimeType = item.mimeType,
+            albumKey = item.albumKey,
+            albumName = item.albumKey.substringAfterLast('/'),
+            sizeBytes = item.sizeBytes,
+            width = item.width,
+            height = item.height,
+            dateTaken = item.dateTaken,
+            dateModified = item.dateModified,
+            kind = kind,
+            logicalPath = "/${libraryAlbumRelativePath(item.albumKey)}${item.displayName}",
+        )
     }
 
     private fun insertMediaStub(
@@ -582,16 +663,40 @@ class LibraryRepository(
     }
 
     private fun finalizePendingItem(uri: Uri, dateModified: Long) {
-        val values = ContentValues().apply {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.MediaColumns.IS_PENDING, 0)
-            }
-            if (dateModified > 0) {
-                put(MediaStore.MediaColumns.DATE_MODIFIED, dateModified / 1000L)
-            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            context.contentResolver.update(
+                uri,
+                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                null,
+                null,
+            )
         }
-        if (values.size() > 0) {
-            context.contentResolver.update(uri, values, null, null)
+        if (dateModified > 0) {
+            context.contentResolver.update(
+                uri,
+                ContentValues().apply {
+                    put(MediaStore.MediaColumns.DATE_MODIFIED, dateModified / 1000L)
+                },
+                null,
+                null,
+            )
+        }
+    }
+
+    private fun contentSha256(uri: Uri): String? {
+        return context.contentResolver.openInputStream(uri)?.use { source ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            BufferedInputStream(source).use { input ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            digest.digest().joinToString("") { byte ->
+                "%02x".format(byte.toInt() and 0xff)
+            }
         }
     }
 
@@ -756,6 +861,7 @@ class LibraryRepository(
                     .put("width", item.width)
                     .put("height", item.height)
                     .put("sizeBytes", item.sizeBytes)
+                    .put("sha256", contentSha256(item.uri))
                     .put(
                         "tags",
                         JSONArray(
@@ -782,7 +888,7 @@ class LibraryRepository(
 
         return JSONObject()
             .put("format", "classify-gallery-migration")
-            .put("version", 2)
+            .put("version", 3)
             .put("exportedAt", System.currentTimeMillis())
             .put("tagGroups", tagGroupArray)
             .put("tags", tagArray)
@@ -845,6 +951,10 @@ class LibraryRepository(
                             mimeType = item.getString("mimeType"),
                             dateTaken = item.optLong("dateTaken"),
                             dateModified = item.optLong("dateModified"),
+                            width = item.optInt("width"),
+                            height = item.optInt("height"),
+                            sizeBytes = item.optLong("sizeBytes"),
+                            sha256 = item.optString("sha256").takeIf { it.isNotBlank() },
                             tags = parseMediaTags(item.optJSONArray("tags")),
                         ),
                     )
@@ -908,6 +1018,14 @@ class LibraryRepository(
         return "media/$albumPart/${item.displayName}"
     }
 
+    private fun mediaZipEntry(path: String, dateModified: Long): ZipEntry {
+        return ZipEntry(path).apply {
+            if (dateModified > 0L) {
+                time = dateModified
+            }
+        }
+    }
+
     private fun selectedMediaArchivePath(item: MediaItem): String {
         val albumPart = item.albumKey.trim('/').ifBlank { "all-media" }
         return "selected/$albumPart/${item.displayName}"
@@ -955,7 +1073,7 @@ class LibraryRepository(
     }
 
     private fun formatTimestamp(value: Long): String {
-        if (value <= 0L) return "鏈煡"
+        if (value <= 0L) return "未知"
         return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(value))
     }
 
@@ -1023,6 +1141,10 @@ private data class MigrationMediaEntry(
     val mimeType: String,
     val dateTaken: Long,
     val dateModified: Long,
+    val width: Int,
+    val height: Int,
+    val sizeBytes: Long,
+    val sha256: String?,
     val tags: List<MigrationTagEntry>,
 )
 

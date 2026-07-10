@@ -59,7 +59,7 @@ fun PermissionScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Button(onClick = onGrant) {
-                    Text("鎺堟潈缁х画")
+                    Text("授权继续")
                 }
             }
         }

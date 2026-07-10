@@ -71,13 +71,13 @@ fun EnhancedImagesScreen(
             }
         }
     }
-    val rowIndexLookup = remember(listEntries) {
+    val rowStartIndexLookup = remember(listEntries) {
         IntArray(listEntries.size) { -1 }.also { mapping ->
-            var rowIndex = 0
+            var itemStartIndex = 0
             listEntries.forEachIndexed { index, entry ->
                 if (entry is ImagesListEntry.Row) {
-                    mapping[index] = rowIndex
-                    rowIndex += 1
+                    mapping[index] = itemStartIndex
+                    itemStartIndex += entry.items.count { it != null }
                 }
             }
         }
@@ -111,9 +111,9 @@ fun EnhancedImagesScreen(
                     gapPx = gapPx,
                     listState = listState,
                     selectedIds = selectedIds,
-                    rowIndexForVisibleItem = { visibleIndex ->
-                        if (visibleIndex in rowIndexLookup.indices) {
-                            rowIndexLookup[visibleIndex].takeIf { it >= 0 }
+                    itemStartIndexForVisibleItem = { visibleIndex ->
+                        if (visibleIndex in rowStartIndexLookup.indices) {
+                            rowStartIndexLookup[visibleIndex].takeIf { it >= 0 }
                         } else {
                             null
                         }
@@ -158,7 +158,7 @@ fun EnhancedImagesScreen(
                             } else {
                                 val index = gridItems.indexOf(item)
                                 if (index >= 0) {
-                                    onOpenDetail(gridItems, index, "鍥剧墖")
+                                    onOpenDetail(gridItems, index, "图片")
                                 }
                             }
                         },
@@ -171,7 +171,7 @@ fun EnhancedImagesScreen(
                         onExpand = { item ->
                             val index = gridItems.indexOf(item)
                             if (index >= 0) {
-                                onOpenDetail(gridItems, index, "鍥剧墖")
+                                onOpenDetail(gridItems, index, "图片")
                             }
                         },
                         onToggleSelected = { item ->
@@ -201,7 +201,7 @@ fun EnhancedImagesScreen(
 
     if (showTagDialog) {
         TagPickerDialog(
-            title = "瀵煎叆",
+            title = "导入",
             snapshot = snapshot,
             initialSelected = emptySet(),
             onDismiss = { showTagDialog = false },
