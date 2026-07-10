@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.yinbo.privateapp.classifygallery"
+    namespace = "com.glasssky.privateapp.classifygallery"
     compileSdk = 34
 
     defaultConfig {

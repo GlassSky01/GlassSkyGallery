@@ -1,0 +1,264 @@
+@file:OptIn(
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+)
+
+package com.glasssky.privateapp.classifygallery.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.glasssky.privateapp.classifygallery.data.model.LibrarySnapshot
+import com.glasssky.privateapp.classifygallery.data.model.MediaItem
+import com.glasssky.privateapp.classifygallery.data.model.MediaKind
+import kotlinx.coroutines.launch
+
+@Composable
+fun MediaDetailScreen(
+    modifier: Modifier,
+    title: String,
+    items: List<MediaItem>,
+    startIndex: Int,
+    editable: Boolean,
+    allowImport: Boolean,
+    snapshot: LibrarySnapshot,
+    detailInfo: Map<String, String>,
+    onBack: () -> Unit,
+    onSaveTags: (List<Long>, Set<Long>) -> Unit,
+    onImport: (MediaItem, Set<Long>) -> Unit,
+    onDeleteItem: (MediaItem) -> Unit,
+    onRenameItem: (MediaItem, String) -> Unit,
+    onCopyItem: (MediaItem, String) -> Unit,
+    onSetAlbumCover: (String, Long) -> Unit,
+    onLoadDetails: (MediaItem) -> Unit,
+    onCreateTag: (String, Long, (Result<Long>) -> Unit) -> Unit,
+    onCreateTagGroup: (String, (Result<Long>) -> Unit) -> Unit,
+) {
+    val detailItems = remember(items) { mutableStateListOf<MediaItem>().apply { addAll(items) } }
+    if (detailItems.isEmpty()) {
+        EmptyState(
+            modifier = modifier.fillMaxSize(),
+            title = "找不到图片",
+            body = "当前图片列表已经为空。",
+            actionText = null,
+            onAction = onBack,
+        )
+        return
+    }
+
+    val initialIndex = startIndex.coerceIn(0, detailItems.lastIndex)
+    val pagerState = rememberPagerState(initialPage = initialIndex) { detailItems.size }
+    val detailScope = rememberCoroutineScope()
+    val currentPage = pagerState.currentPage.coerceIn(0, detailItems.lastIndex)
+    val currentItem = detailItems[currentPage]
+    val currentTags = remember(snapshot, currentItem.id) {
+        snapshot.tagsOf(currentItem.id).map { it.id }.toSet()
+    }
+
+    var showChrome by rememberSaveable { mutableStateOf(true) }
+    var showTagDialog by rememberSaveable { mutableStateOf(false) }
+    var showRenameDialog by rememberSaveable { mutableStateOf(false) }
+    var showCopySheet by rememberSaveable { mutableStateOf(false) }
+    var showInfoDialog by rememberSaveable { mutableStateOf(false) }
+    var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
+    var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingPageAfterDelete by rememberSaveable { mutableIntStateOf(-1) }
+
+    LaunchedEffect(currentItem.id) {
+        onLoadDetails(currentItem)
+    }
+    LaunchedEffect(detailItems.size, pendingPageAfterDelete) {
+        if (pendingPageAfterDelete >= 0 && detailItems.isNotEmpty()) {
+            pagerState.scrollToPage(pendingPageAfterDelete.coerceIn(0, detailItems.lastIndex))
+            pendingPageAfterDelete = -1
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        val unit = maxHeight / 13
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.height(unit)) {
+                if (showChrome) {
+                    DetailTopBar(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding(),
+                        timestamp = detailInfo["淇濆瓨鏃堕棿"] ?: title,
+                        onBack = onBack,
+                    )
+                }
+            }
+            Box(modifier = Modifier.height(unit * 10f)) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                ) { page ->
+                    val item = detailItems.getOrNull(page) ?: return@HorizontalPager
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .combinedClickable(
+                                onClick = { showChrome = !showChrome },
+                                onLongClick = {},
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (item.kind == MediaKind.Video) {
+                            VideoPane(item = item)
+                        } else {
+                            AsyncImage(
+                                model = item.uri,
+                                contentDescription = item.displayName,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
+            Box(modifier = Modifier.height(unit)) {
+                if (showChrome) {
+                    Filmstrip(
+                        items = detailItems,
+                        currentIndex = currentPage,
+                        onSelect = { index ->
+                            if (index in detailItems.indices) {
+                                detailScope.launch { pagerState.animateScrollToPage(index) }
+                            }
+                        },
+                    )
+                }
+            }
+            Box(modifier = Modifier.height(unit)) {
+                if (showChrome) {
+                    if (editable) {
+                        DetailActionBar(
+                            currentItem = currentItem,
+                            allowImport = allowImport,
+                            onImport = { showImportDialog = true },
+                            onTag = { showTagDialog = true },
+                            onDelete = { showDeleteDialog = true },
+                            onSetCover = { onSetAlbumCover(currentItem.albumKey, currentItem.id) },
+                            onCopy = { showCopySheet = true },
+                            onRename = { showRenameDialog = true },
+                            onInfo = { showInfoDialog = true },
+                        )
+                    } else {
+                        ReadOnlyDetailActionBar(
+                            allowImport = allowImport,
+                            onImport = { showImportDialog = true },
+                            onInfo = { showInfoDialog = true },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showTagDialog) {
+        TagPickerDialog(
+            title = "鍒嗙被",
+            snapshot = snapshot,
+            initialSelected = currentTags,
+            onDismiss = { showTagDialog = false },
+            onSave = {
+                onSaveTags(listOf(currentItem.id), it)
+                showTagDialog = false
+            },
+            onCreateTag = onCreateTag,
+            onCreateTagGroup = onCreateTagGroup,
+        )
+    }
+    if (showImportDialog) {
+        TagPickerDialog(
+            title = "瀵煎叆",
+            snapshot = snapshot,
+            initialSelected = emptySet(),
+            onDismiss = { showImportDialog = false },
+            onSave = {
+                onImport(currentItem, it)
+                showImportDialog = false
+            },
+            onCreateTag = onCreateTag,
+            onCreateTagGroup = onCreateTagGroup,
+        )
+    }
+    if (showRenameDialog) {
+        NameInputDialog(
+            title = "重命名",
+            hint = "输入新的名称",
+            initialValue = currentItem.displayName.substringBeforeLast('.'),
+            confirmText = "淇濆瓨",
+            onDismiss = { showRenameDialog = false },
+            onConfirm = {
+                onRenameItem(currentItem, it)
+                showRenameDialog = false
+            },
+        )
+    }
+    if (showCopySheet) {
+        CopyToAlbumSheet(
+            snapshot = snapshot,
+            onDismiss = { showCopySheet = false },
+            onCopyToAlbum = { albumName ->
+                onCopyItem(currentItem, albumName)
+                showCopySheet = false
+            },
+        )
+    }
+    if (showInfoDialog) {
+        InfoDialog(
+            info = detailInfo,
+            onDismiss = { showInfoDialog = false },
+        )
+    }
+    if (showDeleteDialog) {
+        ConfirmDialog(
+            title = "鍒犻櫎褰撳墠鍥剧墖",
+            body = "纭鍒犻櫎杩欏紶鍥剧墖鍚楋紵",
+            confirmText = "鍒犻櫎",
+            onDismiss = { showDeleteDialog = false },
+            onConfirm = {
+                val currentIndex = currentPage
+                onDeleteItem(currentItem)
+                detailItems.removeAt(currentIndex)
+                showDeleteDialog = false
+                if (detailItems.isEmpty()) {
+                    onBack()
+                } else {
+                    pendingPageAfterDelete = currentIndex.coerceAtMost(detailItems.lastIndex)
+                }
+            },
+        )
+    }
+}
+
