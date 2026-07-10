@@ -1,0 +1,163 @@
+﻿package com.yinbo.privateapp.classifygallery.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import com.yinbo.privateapp.classifygallery.data.model.MediaItem
+import kotlinx.coroutines.delay
+
+@Composable
+fun GalleryApp(viewModel: GalleryViewModel) {
+    val context = LocalContext.current
+    val uiState by viewModel.uiState.collectAsState()
+    val detailInfo by viewModel.detailInfo.collectAsState()
+    var hasPermission by remember { mutableStateOf(hasMediaPermissions(context)) }
+    var pendingCompressedItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+
+    val importMigrationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        viewModel.importMigrationPackage(uri)
+    }
+    val exportMigrationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        viewModel.exportMigrationPackage(uri)
+    }
+    val compressSelectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        viewModel.compressMedia(pendingCompressedItems, uri)
+        pendingCompressedItems = emptyList()
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        hasPermission = result.values.all { it }
+    }
+
+    LaunchedEffect(uiState.message) {
+        if (uiState.message != null) {
+            delay(1800)
+            viewModel.consumeMessage()
+        }
+    }
+
+    BackHandler(enabled = hasPermission && uiState.route !is Route.Home) {
+        viewModel.navigateBack()
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { _ ->
+        if (!hasPermission) {
+            PermissionScreen(
+                modifier = Modifier.fillMaxSize(),
+                onGrant = { permissionLauncher.launch(requiredMediaPermissions()) },
+            )
+        } else {
+            when (val route = uiState.route) {
+                is Route.Home -> HomeScreen(
+                    modifier = Modifier,
+                    uiState = uiState,
+                    currentTab = route.tab,
+                    onSwitchTab = viewModel::switchTab,
+                    onOpenAlbum = viewModel::openAlbum,
+                    onOpenCategory = viewModel::openCategory,
+                    onOpenSearchResults = viewModel::openSearchResults,
+                    onOpenDetail = viewModel::openDetail,
+                    onImport = viewModel::importMedia,
+                    onImportMigration = { importMigrationLauncher.launch(arrayOf("application/zip", "*/*")) },
+                    onExportMigration = {
+                        exportMigrationLauncher.launch(defaultZipName("鍒嗙被鍥惧簱杩佺Щ"))
+                    },
+                    onUpdateColumns = viewModel::updateImageColumns,
+                    onSearchAnyChange = viewModel::setSearchAny,
+                    onSearchAllChange = viewModel::setSearchAll,
+                    onReplaceTags = viewModel::saveTags,
+                    onAddTags = viewModel::addTags,
+                    onRemoveTags = viewModel::removeTags,
+                    onCreateTag = viewModel::createTag,
+                    onCreateTagGroup = viewModel::createTagGroup,
+                    onRenameTag = viewModel::renameTag,
+                    onMoveTag = viewModel::moveTagToGroup,
+                    onDeleteTag = viewModel::deleteTag,
+                    onRenameGroup = viewModel::renameTagGroup,
+                    onDeleteGroup = viewModel::deleteTagGroup,
+                )
+
+                is Route.Album -> AlbumScreen(
+                    modifier = Modifier,
+                    title = route.title,
+                    items = resolveAlbumItems(uiState.snapshot, route),
+                    snapshot = uiState.snapshot,
+                    sortMode = uiState.sortMode,
+                    editable = route.editable,
+                    onBack = viewModel::navigateBack,
+                    onSetSortMode = viewModel::setSortMode,
+                    onOpenDetail = viewModel::openDetail,
+                    onUpdateColumns = viewModel::updateImageColumns,
+                    onReplaceTags = viewModel::saveTags,
+                    onAddTags = viewModel::addTags,
+                    onRemoveTags = viewModel::removeTags,
+                    onImport = viewModel::importMedia,
+                    onDeleteItems = viewModel::deleteMedia,
+                    onRenameAlbum = viewModel::renameAlbum,
+                    onCopyItems = viewModel::copyMedia,
+                    onCompressItems = { items ->
+                        pendingCompressedItems = items
+                        compressSelectionLauncher.launch(defaultZipName("所选原图"))
+                    },
+                    onSetAlbumCover = viewModel::setAlbumCover,
+                    onCreateTag = viewModel::createTag,
+                    onCreateTagGroup = viewModel::createTagGroup,
+                )
+
+                is Route.Detail -> MediaDetailScreen(
+                    modifier = Modifier,
+                    title = route.title,
+                    items = route.items,
+                    startIndex = route.startIndex,
+                    editable = route.editable,
+                    allowImport = route.allowImport,
+                    snapshot = uiState.snapshot,
+                    detailInfo = detailInfo,
+                    onBack = viewModel::navigateBack,
+                    onSaveTags = viewModel::saveTags,
+                    onImport = { item, tagIds -> viewModel.importMedia(listOf(item), tagIds) },
+                    onDeleteItem = { item -> viewModel.deleteMedia(listOf(item)) },
+                    onRenameItem = viewModel::renameMedia,
+                    onCopyItem = { item, albumName -> viewModel.copyMedia(listOf(item), albumName) },
+                    onSetAlbumCover = viewModel::setAlbumCover,
+                    onLoadDetails = viewModel::loadDetails,
+                    onCreateTag = viewModel::createTag,
+                    onCreateTagGroup = viewModel::createTagGroup,
+                )
+            }
+        }
+
+        if (uiState.isBusy) {
+            BusyOverlay()
+        }
+
+        uiState.message?.let { message ->
+            FloatingMessage(
+                message = message,
+                onDismiss = viewModel::consumeMessage,
+            )
+        }
+    }
+}
+

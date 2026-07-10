@@ -1,0 +1,183 @@
+﻿package com.yinbo.privateapp.classifygallery.data.model
+
+import android.net.Uri
+import com.yinbo.privateapp.classifygallery.data.db.TagEntity
+import com.yinbo.privateapp.classifygallery.data.db.TagGroupEntity
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+enum class MediaKind {
+    Image,
+    Video,
+}
+
+const val AllItemsAlbumKey = "__all_items__"
+
+data class MediaItem(
+    val id: Long,
+    val uri: Uri,
+    val displayName: String,
+    val mimeType: String,
+    val albumKey: String,
+    val albumName: String,
+    val sizeBytes: Long,
+    val width: Int,
+    val height: Int,
+    val dateTaken: Long,
+    val dateModified: Long,
+    val kind: MediaKind,
+    val logicalPath: String,
+) {
+    val createdTimestamp: Long = dateTaken.takeIf { it > 0L } ?: dateModified
+    val sortTimestamp: Long = dateModified.takeIf { it > 0L } ?: createdTimestamp
+    val dayKey: LocalDate = Instant.ofEpochMilli(sortTimestamp.coerceAtLeast(0L))
+        .atZone(ZoneId.systemDefault())
+        .toLocalDate()
+}
+
+data class AlbumSummary(
+    val key: String,
+    val title: String,
+    val count: Int,
+    val cover: MediaItem?,
+)
+
+data class CategorySummary(
+    val key: String,
+    val title: String,
+    val count: Int,
+    val cover: MediaItem?,
+    val tag: TagEntity?,
+    val isUncategorized: Boolean = false,
+    val isAllMedia: Boolean = false,
+)
+
+data class TagGroupSection(
+    val group: TagGroupEntity,
+    val tags: List<TagEntity>,
+)
+
+data class LibrarySnapshot(
+    val deviceMedia: List<MediaItem> = emptyList(),
+    val libraryMedia: List<MediaItem> = emptyList(),
+    val tagGroups: List<TagGroupEntity> = emptyList(),
+    val tags: List<TagEntity> = emptyList(),
+    val mediaTags: Map<Long, Set<Long>> = emptyMap(),
+    val albumCoverMediaIds: Map<String, Long> = emptyMap(),
+    val imageGridColumns: Int = 4,
+) {
+    private val deviceMediaById = deviceMedia.associateBy { it.id }
+    private val libraryMediaById = libraryMedia.associateBy { it.id }
+    private val allMediaById = (deviceMedia + libraryMedia).associateBy { it.id }
+    private val tagsById = tags.associateBy { it.id }
+    private val groupsById = tagGroups.associateBy { it.id }
+
+    fun tagsOf(mediaId: Long): List<TagEntity> {
+        return mediaTags[mediaId].orEmpty()
+            .mapNotNull(tagsById::get)
+            .sortedWith(compareByChinese(TagEntity::name))
+    }
+
+    fun tagUsageCount(tagId: Long): Int = mediaTags.values.count { it.contains(tagId) }
+
+    fun groupOf(tag: TagEntity): TagGroupEntity? = groupsById[tag.groupId]
+
+    fun groupedTags(): List<TagGroupSection> {
+        return tagGroups
+            .sortedWith(
+                compareByDescending<TagGroupEntity> { it.isDefault }
+                    .then(compareByChinese(TagGroupEntity::name)),
+            )
+            .map { group ->
+            TagGroupSection(
+                group = group,
+                tags = tags
+                    .filter { it.groupId == group.id }
+                    .sortedWith(compareByChinese(TagEntity::name)),
+            )
+        }
+    }
+
+    fun albums(): List<AlbumSummary> {
+        val albumItems = deviceMedia.groupBy { it.albumKey }
+            .map { (key, items) ->
+                val cover = deviceMediaById[albumCoverMediaIds[key]] ?: items.maxByOrNull { it.sortTimestamp }
+                AlbumSummary(
+                    key = key,
+                    title = items.firstOrNull()?.albumName ?: "未命名图集",
+                    count = items.size,
+                    cover = cover,
+                )
+            }
+            .sortedByDescending { it.cover?.sortTimestamp ?: 0L }
+        val allItemsAlbum = AlbumSummary(
+            key = AllItemsAlbumKey,
+            title = "所有项目",
+            count = deviceMedia.size,
+            cover = deviceMedia.maxByOrNull { it.sortTimestamp },
+        )
+        return listOf(allItemsAlbum) + albumItems
+    }
+
+    fun categories(): List<CategorySummary> {
+        val uncategorizedItems = libraryMedia.filter { mediaTags[it.id].isNullOrEmpty() }
+        val allItemsCategory = CategorySummary(
+            key = "all-media",
+            title = "全部图片",
+            count = libraryMedia.size,
+            cover = libraryMedia.maxByOrNull { it.sortTimestamp },
+            tag = null,
+            isAllMedia = true,
+        )
+        val categoryItems = tags.map { tag ->
+            val items = libraryMedia.filter { mediaTags[it.id].orEmpty().contains(tag.id) }
+            CategorySummary(
+                key = "tag:${tag.id}",
+                title = tag.name,
+                count = items.size,
+                cover = items.maxByOrNull { it.sortTimestamp },
+                tag = tag,
+            )
+        }
+        return listOf(
+            allItemsCategory,
+            CategorySummary(
+                key = "uncategorized",
+                title = "未分类",
+                count = uncategorizedItems.size,
+                cover = uncategorizedItems.maxByOrNull { it.sortTimestamp },
+                tag = null,
+                isUncategorized = true,
+            ),
+        ) + categoryItems.sortedWith(compareByChinese(CategorySummary::title))
+    }
+
+    fun mediaForAlbum(albumKey: String): List<MediaItem> {
+        if (albumKey == AllItemsAlbumKey) {
+            return deviceMedia.sortedByDescending { it.sortTimestamp }
+        }
+        return deviceMedia.filter { it.albumKey == albumKey }.sortedByDescending { it.sortTimestamp }
+    }
+
+    fun mediaForCategory(category: CategorySummary): List<MediaItem> {
+        return when {
+            category.isAllMedia -> libraryMedia
+            category.isUncategorized -> libraryMedia.filter { mediaTags[it.id].isNullOrEmpty() }
+            category.tag != null -> libraryMedia.filter { mediaTags[it.id].orEmpty().contains(category.tag.id) }
+            else -> emptyList()
+        }.sortedByDescending { it.sortTimestamp }
+    }
+
+    fun search(anyOf: Set<Long>, allOf: Set<Long>): List<MediaItem> {
+        if (anyOf.isEmpty() && allOf.isEmpty()) return emptyList()
+        return libraryMedia.filter { item ->
+            val itemTags = mediaTags[item.id].orEmpty()
+            val anyMatch = anyOf.isEmpty() || itemTags.any(anyOf::contains)
+            val allMatch = allOf.isEmpty() || allOf.all(itemTags::contains)
+            anyMatch && allMatch
+        }.sortedByDescending { it.sortTimestamp }
+    }
+
+    fun mediaById(mediaId: Long): MediaItem? = allMediaById[mediaId]
+}
