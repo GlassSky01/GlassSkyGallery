@@ -44,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -327,6 +328,7 @@ private fun ZoomableDetailImage(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .clipToBounds()
             .clickable(
                 interactionSource = clickInteractionSource,
                 indication = null,
@@ -380,6 +382,9 @@ private fun ZoomableDetailImage(
                         awaitEachGesture {
                             val velocityTracker = VelocityTracker()
                             var handledSinglePointerPan = false
+                            var accumulatedPan = Offset.Zero
+                            var maximumPointerCount = 1
+                            var zoomChanged = false
                             val firstDown = awaitFirstDown(requireUnconsumed = false)
                             flingJob?.cancel()
                             velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
@@ -389,6 +394,9 @@ private fun ZoomableDetailImage(
                                 val pressedPointers = pressedChanges.size
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
+                                accumulatedPan += panChange
+                                maximumPointerCount = maxOf(maximumPointerCount, pressedPointers)
+                                zoomChanged = zoomChanged || kotlin.math.abs(zoomChange - 1f) > 0.001f
                                 if (pressedPointers <= 1) {
                                     event.changes.firstOrNull { it.id == firstDown.id }?.let { change ->
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
@@ -430,7 +438,9 @@ private fun ZoomableDetailImage(
                                         }
                                         scale = newScale
                                         event.changes.forEach { change -> change.consume() }
-                                        if (pressedPointers == 1 && zoomChange == 1f) {
+                                        if (pressedPointers == 1 &&
+                                            accumulatedPan.getDistance() >= viewConfiguration.touchSlop
+                                        ) {
                                             handledSinglePointerPan = true
                                         }
                                         val onHorizontalBoundary = newScale == 1f ||
@@ -440,7 +450,13 @@ private fun ZoomableDetailImage(
                                 }
                             } while (event.changes.any { it.pressed })
 
-                            if (handledSinglePointerPan && scale > 1f) {
+                            val isTap = scale > 1f &&
+                                maximumPointerCount == 1 &&
+                                !zoomChanged &&
+                                accumulatedPan.getDistance() < viewConfiguration.touchSlop
+                            if (isTap) {
+                                onClick()
+                            } else if (handledSinglePointerPan && scale > 1f) {
                                 val velocity = velocityTracker.calculateVelocity()
                                 val maxX = fittedWidthPx * (scale - 1f) / 2f
                                 val maxY = fittedHeightPx * (scale - 1f) / 2f
