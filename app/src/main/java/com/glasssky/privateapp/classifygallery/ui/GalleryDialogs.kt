@@ -117,7 +117,7 @@ fun TagPickerDialog(
                 )
                 if (groupedSections.isEmpty()) {
                     Text("还没有符合条件的标签。")
-                    Text("还没有符合条件的标签。")
+                } else {
                     groupedSections.forEach { section ->
                         GroupedTagFlow(
                             section = section,

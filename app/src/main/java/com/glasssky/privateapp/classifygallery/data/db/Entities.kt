@@ -40,3 +40,11 @@ data class AlbumCoverEntity(
     @PrimaryKey val albumKey: String,
     val mediaId: Long,
 )
+
+@Entity(tableName = "media_metadata")
+data class MediaMetadataEntity(
+    @PrimaryKey val mediaId: Long,
+    val dateTaken: Long,
+    val dateAdded: Long,
+    val dateModified: Long,
+)

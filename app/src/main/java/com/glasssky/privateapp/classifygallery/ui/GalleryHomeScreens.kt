@@ -71,25 +71,54 @@ fun HomeScreen(
     onRenameGroup: (Long, String) -> Unit,
     onDeleteGroup: (Long) -> Unit,
 ) {
+    var imageSelectionMode by rememberSaveable { mutableStateOf(false) }
+    var selectedImageIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
+    val deviceMediaIds = remember(uiState.snapshot.deviceMedia) {
+        uiState.snapshot.deviceMedia.mapTo(linkedSetOf()) { it.id }
+    }
+    val showImageSelection = currentTab == BottomTab.Images && imageSelectionMode
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            HomeMainTopBar(
-                title = when (currentTab) {
-                    BottomTab.Images -> "图片"
-                    BottomTab.Albums -> "图集"
-                    BottomTab.Categories -> "分类"
-                },
-                onImportMigration = onImportMigration,
-                onExportMigration = onExportMigration,
-            )
+            if (showImageSelection) {
+                SelectionTopBar(
+                    selectedCount = selectedImageIds.size,
+                    totalCount = deviceMediaIds.size,
+                    onCancel = {
+                        imageSelectionMode = false
+                        selectedImageIds = emptySet()
+                    },
+                    onSelectAll = {
+                        selectedImageIds = if (
+                            selectedImageIds.size == deviceMediaIds.size && deviceMediaIds.isNotEmpty()
+                        ) {
+                            emptySet()
+                        } else {
+                            deviceMediaIds
+                        }
+                    },
+                )
+            } else {
+                HomeMainTopBar(
+                    title = when (currentTab) {
+                        BottomTab.Images -> "图片"
+                        BottomTab.Albums -> "图集"
+                        BottomTab.Categories -> "分类"
+                    },
+                    onImportMigration = onImportMigration,
+                    onExportMigration = onExportMigration,
+                )
+            }
         },
         bottomBar = {
-            BottomNavigationBar(
-                currentTab = currentTab,
-                onSwitchTab = onSwitchTab,
-            )
+            if (!showImageSelection) {
+                BottomNavigationBar(
+                    currentTab = currentTab,
+                    onSwitchTab = onSwitchTab,
+                )
+            }
         },
     ) { innerPadding ->
         val contentModifier = Modifier
@@ -102,6 +131,10 @@ fun HomeScreen(
                 snapshot = uiState.snapshot,
                 onOpenDetail = onOpenDetail,
                 onImport = onImport,
+                selectionMode = imageSelectionMode,
+                selectedIds = selectedImageIds,
+                onSelectionModeChange = { imageSelectionMode = it },
+                onSelectedIdsChange = { selectedImageIds = it },
                 onUpdateColumns = onUpdateColumns,
                 onCreateTag = onCreateTag,
                 onCreateTagGroup = onCreateTagGroup,

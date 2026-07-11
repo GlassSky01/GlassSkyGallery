@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import com.glasssky.privateapp.classifygallery.data.db.AlbumCoverEntity
 import com.glasssky.privateapp.classifygallery.data.db.LibraryDao
+import com.glasssky.privateapp.classifygallery.data.db.MediaMetadataEntity
 import com.glasssky.privateapp.classifygallery.data.db.MediaTagCrossRef
 import com.glasssky.privateapp.classifygallery.data.db.TagEntity
 import com.glasssky.privateapp.classifygallery.data.db.TagGroupEntity
@@ -18,6 +19,7 @@ import com.glasssky.privateapp.classifygallery.data.model.MediaKind
 import com.glasssky.privateapp.classifygallery.data.model.compareByChinese
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
@@ -59,16 +61,32 @@ class LibraryRepository(
                 dao.observeTagGroups(),
                 dao.observeTags(),
                 dao.observeMediaTags(),
-                dao.observeAlbumCovers(),
-                preferences.imageColumns,
-            ) { tagGroups, tags, mediaTags, albumCovers, imageColumns ->
+                combine(
+                    dao.observeAlbumCovers(),
+                    preferences.imageColumns,
+                    dao.observeMediaMetadata(),
+                ) { albumCovers, imageColumns, mediaMetadata ->
+                    Triple(albumCovers, imageColumns, mediaMetadata)
+                },
+            ) { tagGroups, tags, mediaTags, libraryState ->
+                val (albumCovers, imageColumns, mediaMetadata) = libraryState
                 val mediaTagMap = mediaTags.groupBy { it.mediaId }.mapValues { entry ->
                     entry.value.map { it.tagId }.toSet()
                 }
                 val albumCoverMap = albumCovers.associate { it.albumKey to it.mediaId }
+                val metadataById = mediaMetadata.associateBy { it.mediaId }
+                val resolvedLibraryMedia = libraryMedia.map { item ->
+                    metadataById[item.id]?.let { metadata ->
+                        item.copy(
+                            dateTaken = metadata.dateTaken,
+                            dateAdded = metadata.dateAdded,
+                            dateModified = metadata.dateModified,
+                        )
+                    } ?: item
+                }
                 LibrarySnapshot(
                     deviceMedia = deviceMedia.sortedByDescending { it.sortTimestamp },
-                    libraryMedia = libraryMedia.sortedByDescending { it.sortTimestamp },
+                    libraryMedia = resolvedLibraryMedia.sortedByDescending { it.sortTimestamp },
                     tagGroups = ensureDefaultGroup(tagGroups),
                     tags = tags,
                     mediaTags = mediaTagMap,
@@ -84,8 +102,10 @@ class LibraryRepository(
         val validLibraryIds = scanLibraryMedia().map { it.id }
         if (validLibraryIds.isEmpty()) {
             dao.deleteAllMediaTags()
+            dao.deleteAllMediaMetadata()
         } else {
             dao.deleteTagsForMissingMedia(validLibraryIds)
+            dao.deleteMetadataForMissingMedia(validLibraryIds)
         }
         val validDeviceIds = scanDeviceMedia().map { it.id }
         if (validDeviceIds.isEmpty()) {
@@ -212,6 +232,12 @@ class LibraryRepository(
             val fingerprint = mediaFingerprint(item)
             val existing = existingByFingerprint[fingerprint]
             if (existing != null) {
+                persistMediaMetadata(
+                    mediaId = existing.id,
+                    dateTaken = item.dateTaken,
+                    dateAdded = item.dateAdded,
+                    dateModified = item.dateModified,
+                )
                 resolvedMediaIds += existing.id
             } else {
                 val newId = copyUri(
@@ -220,6 +246,7 @@ class LibraryRepository(
                     displayName = item.displayName,
                     mimeType = item.mimeType,
                     dateTaken = item.dateTaken,
+                    dateAdded = item.dateAdded,
                     dateModified = item.dateModified,
                     copyTagIds = emptySet(),
                 )
@@ -244,6 +271,7 @@ class LibraryRepository(
                 displayName = item.displayName,
                 mimeType = item.mimeType,
                 dateTaken = item.dateTaken,
+                dateAdded = item.dateAdded,
                 dateModified = item.dateModified,
                 copyTagIds = emptySet(),
             )
@@ -305,6 +333,12 @@ class LibraryRepository(
                                 ?.let { existingBySha256?.get(it) }
                                 ?: existingByFingerprint[migrationFingerprint(mediaEntry)]?.id
                             val resolvedMediaId = if (existingId != null) {
+                                persistMediaMetadata(
+                                    mediaId = existingId,
+                                    dateTaken = mediaEntry.dateTaken,
+                                    dateAdded = mediaEntry.dateAdded,
+                                    dateModified = mediaEntry.dateModified,
+                                )
                                 appendTagsToMediaIds(
                                     listOf(existingId),
                                     resolveMigrationTagIds(
@@ -398,7 +432,7 @@ class LibraryRepository(
         mapOf(
             "名称" to item.displayName,
             "创建时间" to formatTimestamp(item.createdTimestamp),
-            "保存时间" to formatTimestamp(item.createdTimestamp),
+            "保存时间" to formatTimestamp(item.savedTimestamp),
             "修改时间" to formatTimestamp(item.dateModified),
             "尺寸" to "${item.width} x ${item.height}",
             "大小" to formatFileSize(item.sizeBytes),
@@ -417,19 +451,28 @@ class LibraryRepository(
             mimeType = mediaEntry.mimeType,
             targetRelativePath = libraryAlbumRelativePath(mediaEntry.albumKey),
             dateTaken = mediaEntry.dateTaken,
-            dateModified = mediaEntry.dateModified,
         ) ?: throw IOException("无法创建导入目标：${mediaEntry.displayName}")
 
         try {
             context.contentResolver.openOutputStream(targetUri)?.use { output ->
                 zip.copyTo(output)
             } ?: throw IOException("无法写入 ${mediaEntry.displayName}")
-            finalizePendingItem(targetUri, mediaEntry.dateModified)
+            finalizePendingItem(
+                uri = targetUri,
+                dateTaken = mediaEntry.dateTaken,
+                dateModified = mediaEntry.dateModified,
+            )
             val mediaId = ContentUris.parseId(targetUri)
             val tagIds = resolveMigrationTagIds(mediaEntry.tags, groupIdCache, tagIdCache)
             if (tagIds.isNotEmpty()) {
                 dao.replaceTagsForMedia(mediaId, tagIds)
             }
+            persistMediaMetadata(
+                mediaId = mediaId,
+                dateTaken = mediaEntry.dateTaken,
+                dateAdded = mediaEntry.dateAdded,
+                dateModified = mediaEntry.dateModified,
+            )
             return mediaId
         } catch (error: Throwable) {
             context.contentResolver.delete(targetUri, null, null)
@@ -505,7 +548,16 @@ class LibraryRepository(
     }
 
     private suspend fun readCurrentLibraryState(): LibraryExportState {
-        val media = scanLibraryMedia().sortedByDescending { it.sortTimestamp }
+        val metadataById = dao.getAllMediaMetadata().associateBy { it.mediaId }
+        val media = scanLibraryMedia().map { item ->
+            metadataById[item.id]?.let { metadata ->
+                item.copy(
+                    dateTaken = metadata.dateTaken,
+                    dateAdded = metadata.dateAdded,
+                    dateModified = metadata.dateModified,
+                )
+            } ?: item
+        }.sortedByDescending { it.sortTimestamp }
         val groups = ensureDefaultGroup(dao.getAllTagGroups())
         val tags = dao.getAllTags()
         val mediaTags = dao.getAllMediaTags()
@@ -557,6 +609,7 @@ class LibraryRepository(
         displayName: String,
         mimeType: String,
         dateTaken: Long,
+        dateAdded: Long,
         dateModified: Long,
         copyTagIds: Set<Long>,
     ): Long {
@@ -565,7 +618,6 @@ class LibraryRepository(
             mimeType = mimeType,
             targetRelativePath = targetRelativePath,
             dateTaken = dateTaken,
-            dateModified = dateModified,
         ) ?: throw IOException("无法创建目标媒体")
 
         try {
@@ -574,10 +626,22 @@ class LibraryRepository(
                     input.copyTo(output)
                 } ?: throw IOException("无法写入目标文件")
             } ?: throw IOException("无法读取源文件")
-            finalizePendingItem(targetUri, dateModified)
+            finalizePendingItem(
+                uri = targetUri,
+                dateTaken = dateTaken,
+                dateModified = dateModified,
+            )
             val newId = ContentUris.parseId(targetUri)
             if (copyTagIds.isNotEmpty()) {
                 dao.replaceTagsForMedia(newId, copyTagIds)
+            }
+            if (targetRelativePath.startsWith(libraryRootRelativePath)) {
+                persistMediaMetadata(
+                    mediaId = newId,
+                    dateTaken = dateTaken,
+                    dateAdded = dateAdded,
+                    dateModified = dateModified,
+                )
             }
             return newId
         } catch (error: Throwable) {
@@ -626,6 +690,7 @@ class LibraryRepository(
             width = item.width,
             height = item.height,
             dateTaken = item.dateTaken,
+            dateAdded = item.dateAdded,
             dateModified = item.dateModified,
             kind = kind,
             logicalPath = "/${libraryAlbumRelativePath(item.albumKey)}${item.displayName}",
@@ -637,7 +702,6 @@ class LibraryRepository(
         mimeType: String,
         targetRelativePath: String,
         dateTaken: Long,
-        dateModified: Long,
     ): Uri? {
         val isVideo = mimeType.startsWith("video/")
         val collection = if (isVideo) {
@@ -652,9 +716,6 @@ class LibraryRepository(
             if (dateTaken > 0) {
                 put(MediaStore.Images.Media.DATE_TAKEN, dateTaken)
             }
-            if (dateModified > 0) {
-                put(MediaStore.MediaColumns.DATE_MODIFIED, dateModified / 1000L)
-            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
@@ -662,25 +723,69 @@ class LibraryRepository(
         return context.contentResolver.insert(collection, values)
     }
 
-    private fun finalizePendingItem(uri: Uri, dateModified: Long) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            context.contentResolver.update(
-                uri,
-                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-                null,
-                null,
-            )
-        }
-        if (dateModified > 0) {
+    private fun finalizePendingItem(
+        uri: Uri,
+        dateTaken: Long,
+        dateModified: Long,
+    ) {
+        setFileLastModified(uri, dateModified)
+        if (dateTaken > 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             context.contentResolver.update(
                 uri,
                 ContentValues().apply {
-                    put(MediaStore.MediaColumns.DATE_MODIFIED, dateModified / 1000L)
+                    if (dateTaken > 0) {
+                        put(MediaStore.Images.Media.DATE_TAKEN, dateTaken)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
                 },
                 null,
                 null,
             )
         }
+    }
+
+    private suspend fun persistMediaMetadata(
+        mediaId: Long,
+        dateTaken: Long,
+        dateAdded: Long,
+        dateModified: Long,
+    ) {
+        dao.upsertMediaMetadata(
+            MediaMetadataEntity(
+                mediaId = mediaId,
+                dateTaken = dateTaken,
+                dateAdded = dateAdded,
+                dateModified = dateModified,
+            ),
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setFileLastModified(uri: Uri, dateModified: Long): Boolean {
+        if (dateModified <= 0L) return false
+
+        val changedThroughDescriptor = runCatching {
+            context.contentResolver.openFileDescriptor(uri, "rw")?.use { descriptor ->
+                File("/proc/self/fd/${descriptor.fd}").setLastModified(dateModified)
+            } ?: false
+        }.getOrDefault(false)
+        if (changedThroughDescriptor) return true
+
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.DATA),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use false
+                val pathIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                pathIndex >= 0 && File(cursor.getString(pathIndex)).setLastModified(dateModified)
+            } ?: false
+        }.getOrDefault(false)
     }
 
     private fun contentSha256(uri: Uri): String? {
@@ -717,6 +822,7 @@ class LibraryRepository(
             MediaStore.MediaColumns.WIDTH,
             MediaStore.MediaColumns.HEIGHT,
             MediaStore.MediaColumns.DATE_TAKEN,
+            MediaStore.MediaColumns.DATE_ADDED,
             MediaStore.MediaColumns.DATE_MODIFIED,
             MediaStore.MediaColumns.RELATIVE_PATH,
             MediaStore.Files.FileColumns.MEDIA_TYPE,
@@ -750,6 +856,7 @@ class LibraryRepository(
             val widthIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
             val heightIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
             val dateTakenIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
+            val dateAddedIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
             val dateModifiedIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
             val relativePathIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
             val mediaTypeIndex = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
@@ -785,6 +892,7 @@ class LibraryRepository(
                     width = cursor.getInt(widthIndex),
                     height = cursor.getInt(heightIndex),
                     dateTaken = cursor.getLong(dateTakenIndex),
+                    dateAdded = normalizeTimestampMillis(cursor.getLong(dateAddedIndex)),
                     dateModified = normalizeDateModifiedMillis(cursor.getLong(dateModifiedIndex)),
                     kind = kind,
                     logicalPath = "/$relativePath${cursor.getString(nameIndex).orEmpty()}",
@@ -857,6 +965,7 @@ class LibraryRepository(
                     .put("displayName", item.displayName)
                     .put("mimeType", item.mimeType)
                     .put("dateTaken", item.dateTaken)
+                    .put("dateAdded", item.dateAdded)
                     .put("dateModified", item.dateModified)
                     .put("width", item.width)
                     .put("height", item.height)
@@ -888,7 +997,7 @@ class LibraryRepository(
 
         return JSONObject()
             .put("format", "classify-gallery-migration")
-            .put("version", 3)
+            .put("version", 5)
             .put("exportedAt", System.currentTimeMillis())
             .put("tagGroups", tagGroupArray)
             .put("tags", tagArray)
@@ -943,14 +1052,20 @@ class LibraryRepository(
             buildList {
                 repeat(array.length()) { index ->
                     val item = array.getJSONObject(index)
+                    val dateTaken = item.optLong("dateTaken")
+                    val dateModified = item.optLong("dateModified")
+                    val dateAdded = item.optLong("dateAdded").takeIf { it > 0L }
+                        ?: dateTaken.takeIf { it > 0L }
+                        ?: dateModified
                     add(
                         MigrationMediaEntry(
                             archivePath = item.getString("archivePath"),
                             albumKey = item.getString("albumKey"),
                             displayName = item.getString("displayName"),
                             mimeType = item.getString("mimeType"),
-                            dateTaken = item.optLong("dateTaken"),
-                            dateModified = item.optLong("dateModified"),
+                            dateTaken = dateTaken,
+                            dateAdded = dateAdded,
+                            dateModified = dateModified,
                             width = item.optInt("width"),
                             height = item.optInt("height"),
                             sizeBytes = item.optLong("sizeBytes"),
@@ -1077,7 +1192,7 @@ class LibraryRepository(
         return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(value))
     }
 
-    private fun normalizeDateModifiedMillis(value: Long): Long {
+    private fun normalizeTimestampMillis(value: Long): Long {
         if (value <= 0L) return 0L
         return if (value < 10_000_000_000L) {
             value * 1000L
@@ -1085,6 +1200,8 @@ class LibraryRepository(
             value
         }
     }
+
+    private fun normalizeDateModifiedMillis(value: Long): Long = normalizeTimestampMillis(value)
 
     private fun formatFileSize(bytes: Long): String {
         if (bytes < 1024) return "$bytes B"
@@ -1140,6 +1257,7 @@ private data class MigrationMediaEntry(
     val displayName: String,
     val mimeType: String,
     val dateTaken: Long,
+    val dateAdded: Long,
     val dateModified: Long,
     val width: Int,
     val height: Int,

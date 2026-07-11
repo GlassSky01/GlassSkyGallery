@@ -25,11 +25,13 @@ data class MediaItem(
     val width: Int,
     val height: Int,
     val dateTaken: Long,
+    val dateAdded: Long,
     val dateModified: Long,
     val kind: MediaKind,
     val logicalPath: String,
 ) {
-    val createdTimestamp: Long = dateTaken.takeIf { it > 0L } ?: dateModified
+    val createdTimestamp: Long = dateTaken.takeIf { it > 0L } ?: dateAdded.takeIf { it > 0L } ?: dateModified
+    val savedTimestamp: Long = dateAdded.takeIf { it > 0L } ?: createdTimestamp
     val sortTimestamp: Long = dateModified.takeIf { it > 0L } ?: createdTimestamp
     val dayKey: LocalDate = Instant.ofEpochMilli(sortTimestamp.coerceAtLeast(0L))
         .atZone(ZoneId.systemDefault())

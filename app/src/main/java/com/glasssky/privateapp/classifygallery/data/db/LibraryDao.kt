@@ -21,6 +21,9 @@ interface LibraryDao {
     @Query("SELECT * FROM album_covers")
     fun observeAlbumCovers(): Flow<List<AlbumCoverEntity>>
 
+    @Query("SELECT * FROM media_metadata")
+    fun observeMediaMetadata(): Flow<List<MediaMetadataEntity>>
+
     @Query("SELECT * FROM tag_groups ORDER BY isDefault DESC, name COLLATE NOCASE ASC")
     suspend fun getAllTagGroups(): List<TagGroupEntity>
 
@@ -32,6 +35,9 @@ interface LibraryDao {
 
     @Query("SELECT * FROM album_covers")
     suspend fun getAllAlbumCovers(): List<AlbumCoverEntity>
+
+    @Query("SELECT * FROM media_metadata")
+    suspend fun getAllMediaMetadata(): List<MediaMetadataEntity>
 
     @Query("SELECT * FROM tag_groups WHERE isDefault = 1 LIMIT 1")
     suspend fun getDefaultTagGroup(): TagGroupEntity?
@@ -66,6 +72,9 @@ interface LibraryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAlbumCover(item: AlbumCoverEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMediaMetadata(item: MediaMetadataEntity)
+
     @Query("UPDATE tag_groups SET name = :name WHERE id = :groupId")
     suspend fun renameTagGroup(groupId: Long, name: String)
 
@@ -93,11 +102,17 @@ interface LibraryDao {
     @Query("DELETE FROM album_covers WHERE mediaId NOT IN (:validMediaIds)")
     suspend fun deleteAlbumCoversForMissingMedia(validMediaIds: List<Long>)
 
+    @Query("DELETE FROM media_metadata WHERE mediaId NOT IN (:validMediaIds)")
+    suspend fun deleteMetadataForMissingMedia(validMediaIds: List<Long>)
+
     @Query("DELETE FROM media_tags")
     suspend fun deleteAllMediaTags()
 
     @Query("DELETE FROM album_covers")
     suspend fun deleteAllAlbumCovers()
+
+    @Query("DELETE FROM media_metadata")
+    suspend fun deleteAllMediaMetadata()
 
     @Query("DELETE FROM tags WHERE id = :tagId")
     suspend fun deleteTagById(tagId: Long)

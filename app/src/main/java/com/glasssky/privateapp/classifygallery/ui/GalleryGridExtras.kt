@@ -3,6 +3,7 @@ package com.glasssky.privateapp.classifygallery.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,9 +34,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 @Composable
 fun GridPositionScrollbar(
@@ -83,32 +82,21 @@ fun GridPositionScrollbar(
                         if (!insideKnob) return@awaitEachGesture
 
                         dragging = true
-                        var scrollJob: Job? = null
+                        var previousY = firstDown.position.y
                         try {
-                            scrollJob = scrollScope.launch {
-                                listState.scrollToItem(
-                                    updateScrollTargetIndex(
-                                        positionY = firstDown.position.y,
-                                        knobHeightPx = knobHeightPx,
-                                        maxOffsetPx = maxOffsetPx,
-                                        itemCount = itemCount,
-                                    ),
-                                )
-                            }
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val change = event.changes.firstOrNull { it.id == firstDown.id } ?: break
                                 if (!change.pressed) break
-                                scrollJob?.cancel()
-                                scrollJob = scrollScope.launch {
-                                    listState.scrollToItem(
-                                        updateScrollTargetIndex(
-                                            positionY = change.position.y,
-                                            knobHeightPx = knobHeightPx,
-                                            maxOffsetPx = maxOffsetPx,
-                                            itemCount = itemCount,
-                                        ),
-                                    )
+                                val deltaY = change.position.y - previousY
+                                previousY = change.position.y
+                                if (deltaY != 0f && maxOffsetPx > 0f) {
+                                    val scrollableDistance = estimatedScrollableDistance(listState, itemCount)
+                                    if (scrollableDistance > 0f) {
+                                        scrollScope.launch {
+                                            listState.scrollBy(deltaY / maxOffsetPx * scrollableDistance)
+                                        }
+                                    }
                                 }
                                 change.consume()
                             }
@@ -174,21 +162,26 @@ private fun listScrollProgress(
     if (itemCount <= 1) return 0f
     if (!listState.canScrollForward) return 1f
     if (!listState.canScrollBackward) return 0f
-    val firstVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull() ?: return 0f
-    val itemSize = firstVisible.size.takeIf { it > 0 } ?: return 0f
-    val fractionalIndex = listState.firstVisibleItemIndex +
-        (listState.firstVisibleItemScrollOffset.toFloat() / itemSize.toFloat())
-    return (fractionalIndex / (itemCount - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+    val averageItemSize = averageVisibleItemSize(listState) ?: return 0f
+    val scrollableDistance = estimatedScrollableDistance(listState, itemCount)
+    if (scrollableDistance <= 0f) return 0f
+    val scrolledDistance = listState.firstVisibleItemIndex * averageItemSize +
+        listState.firstVisibleItemScrollOffset
+    return (scrolledDistance / scrollableDistance).coerceIn(0f, 1f)
 }
 
-private fun updateScrollTargetIndex(
-    positionY: Float,
-    knobHeightPx: Float,
-    maxOffsetPx: Float,
+private fun estimatedScrollableDistance(
+    listState: LazyListState,
     itemCount: Int,
-): Int {
-    if (itemCount <= 0) return 0
-    val desiredTop = (positionY - knobHeightPx / 2f).coerceIn(0f, maxOffsetPx)
-    val progress = if (maxOffsetPx <= 0f) 0f else desiredTop / maxOffsetPx
-    return ((itemCount - 1) * progress).roundToInt().coerceIn(0, itemCount - 1)
+): Float {
+    val averageItemSize = averageVisibleItemSize(listState) ?: return 0f
+    val layoutInfo = listState.layoutInfo
+    val viewportSize = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(0)
+    return (averageItemSize * itemCount - viewportSize).coerceAtLeast(0f)
+}
+
+private fun averageVisibleItemSize(listState: LazyListState): Float? {
+    val visibleItems = listState.layoutInfo.visibleItemsInfo
+    if (visibleItems.isEmpty()) return null
+    return visibleItems.sumOf { it.size }.toFloat() / visibleItems.size
 }

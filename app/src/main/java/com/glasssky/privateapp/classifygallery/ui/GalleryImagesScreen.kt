@@ -37,6 +37,10 @@ fun EnhancedImagesScreen(
     snapshot: LibrarySnapshot,
     onOpenDetail: (List<MediaItem>, Int, String) -> Unit,
     onImport: (List<MediaItem>, Set<Long>) -> Unit,
+    selectionMode: Boolean,
+    selectedIds: Set<Long>,
+    onSelectionModeChange: (Boolean) -> Unit,
+    onSelectedIdsChange: (Set<Long>) -> Unit,
     onUpdateColumns: (Int) -> Unit,
     onCreateTag: (String, Long, (Result<Long>) -> Unit) -> Unit,
     onCreateTagGroup: (String, (Result<Long>) -> Unit) -> Unit,
@@ -52,8 +56,6 @@ fun EnhancedImagesScreen(
         return
     }
 
-    var selectionMode by rememberSaveable { mutableStateOf(false) }
-    var selectedIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
     var showTagDialog by rememberSaveable { mutableStateOf(false) }
 
     val sortedItems = remember(snapshot.deviceMedia) { snapshot.deviceMedia }
@@ -94,8 +96,8 @@ fun EnhancedImagesScreen(
     val gapPx = with(LocalDensity.current) { 1.dp.toPx() }
 
     BackHandler(enabled = selectionMode) {
-        selectionMode = false
-        selectedIds = emptySet()
+        onSelectionModeChange(false)
+        onSelectedIdsChange(emptySet())
     }
 
     Box(modifier = modifier) {
@@ -121,8 +123,8 @@ fun EnhancedImagesScreen(
                     onAutoScroll = { delta ->
                         scrollScope.launch { listState.scrollBy(delta) }
                     },
-                    onSelectionModeChange = { selectionMode = it },
-                    onSelectedIdsChange = { selectedIds = it },
+                    onSelectionModeChange = onSelectionModeChange,
+                    onSelectedIdsChange = onSelectedIdsChange,
                 )
                 .gridColumnResizeGesture(
                     columns = snapshot.imageGridColumns,
@@ -154,7 +156,7 @@ fun EnhancedImagesScreen(
                         gap = 1.dp,
                         onClick = { item ->
                             if (selectionMode) {
-                                selectedIds = toggleSelection(selectedIds, item.id)
+                                onSelectedIdsChange(toggleSelection(selectedIds, item.id))
                             } else {
                                 val index = gridItems.indexOf(item)
                                 if (index >= 0) {
@@ -164,8 +166,8 @@ fun EnhancedImagesScreen(
                         },
                         onLongClick = { item ->
                             if (!selectionMode) {
-                                selectionMode = true
-                                selectedIds = selectedIds + item.id
+                                onSelectionModeChange(true)
+                                onSelectedIdsChange(selectedIds + item.id)
                             }
                         },
                         onExpand = { item ->
@@ -176,9 +178,9 @@ fun EnhancedImagesScreen(
                         },
                         onToggleSelected = { item ->
                             if (!selectionMode) {
-                                selectionMode = true
+                                onSelectionModeChange(true)
                             }
-                            selectedIds = toggleSelection(selectedIds, item.id)
+                            onSelectedIdsChange(toggleSelection(selectedIds, item.id))
                         },
                     )
                 }
@@ -208,8 +210,8 @@ fun EnhancedImagesScreen(
             onSave = { tagIds ->
                 onImport(selectedItems, tagIds)
                 showTagDialog = false
-                selectionMode = false
-                selectedIds = emptySet()
+                onSelectionModeChange(false)
+                onSelectedIdsChange(emptySet())
             },
             onCreateTag = onCreateTag,
             onCreateTagGroup = onCreateTagGroup,
