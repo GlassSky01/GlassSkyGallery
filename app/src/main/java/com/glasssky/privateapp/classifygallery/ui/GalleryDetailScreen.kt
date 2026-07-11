@@ -7,8 +7,13 @@
 package com.glasssky.privateapp.classifygallery.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -18,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Text
@@ -40,6 +46,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -99,10 +106,10 @@ fun MediaDetailScreen(
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var pendingPageAfterDelete by rememberSaveable { mutableIntStateOf(-1) }
-    var imageZoomed by remember { mutableStateOf(false) }
+    var pagerScrollEnabled by remember { mutableStateOf(true) }
 
     LaunchedEffect(currentItem.id) {
-        imageZoomed = false
+        pagerScrollEnabled = true
         onLoadDetails(currentItem)
     }
     LaunchedEffect(detailItems.size, pendingPageAfterDelete) {
@@ -134,7 +141,7 @@ fun MediaDetailScreen(
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
-                    userScrollEnabled = !imageZoomed,
+                    userScrollEnabled = pagerScrollEnabled,
                 ) { page ->
                     val item = detailItems.getOrNull(page) ?: return@HorizontalPager
                     Box(
@@ -163,8 +170,8 @@ fun MediaDetailScreen(
                             ZoomableDetailImage(
                                 item = item,
                                 onClick = { showChrome = !showChrome },
-                                onZoomChanged = { zoomed ->
-                                    if (page == currentPage) imageZoomed = zoomed
+                                onPagerScrollEnabledChange = { enabled ->
+                                    if (page == currentPage) pagerScrollEnabled = enabled
                                 },
                             )
                         }
@@ -291,21 +298,37 @@ fun MediaDetailScreen(
 private fun ZoomableDetailImage(
     item: MediaItem,
     onClick: () -> Unit,
-    onZoomChanged: (Boolean) -> Unit,
+    onPagerScrollEnabledChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val clickInteractionSource = remember(item.id) { MutableInteractionSource() }
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
-    BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = clickInteractionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
         val imageAspectRatio = if (item.width > 0 && item.height > 0) {
             item.width.toFloat() / item.height.toFloat()
         } else 1f
         val containerAspectRatio = maxWidth.value / maxHeight.value
-        val fittedModifier = if (imageAspectRatio >= containerAspectRatio) {
-            Modifier.fillMaxWidth().aspectRatio(imageAspectRatio)
+        val fittedWidth = if (imageAspectRatio >= containerAspectRatio) {
+            maxWidth
         } else {
-            Modifier.fillMaxHeight().aspectRatio(imageAspectRatio)
+            maxHeight * imageAspectRatio
         }
+        val fittedHeight = if (imageAspectRatio >= containerAspectRatio) {
+            maxWidth / imageAspectRatio
+        } else maxHeight
+        val fittedWidthPx = with(density) { fittedWidth.toPx() }
+        val fittedHeightPx = with(density) { fittedHeight.toPx() }
         AsyncImage(
             model = remember(item.uri) {
                 ImageRequest.Builder(context)
@@ -317,29 +340,69 @@ private fun ZoomableDetailImage(
             },
             contentDescription = item.displayName,
             contentScale = ContentScale.Fit,
-            modifier = fittedModifier
+            modifier = Modifier
+                .width(fittedWidth)
+                .height(fittedHeight)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                     translationX = offset.x
                     translationY = offset.y
                 }
-                .combinedClickable(onClick = onClick, onLongClick = {})
-                .pointerInput(item.id) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val newScale = (scale * zoom).coerceIn(1f, 5f)
-                        if (newScale == 1f) {
-                            offset = Offset.Zero
-                        } else {
-                            val maxX = size.width * (newScale - 1f) / 2f
-                            val maxY = size.height * (newScale - 1f) / 2f
-                            offset = Offset(
-                                x = (offset.x + pan.x).coerceIn(-maxX, maxX),
-                                y = (offset.y + pan.y).coerceIn(-maxY, maxY),
-                            )
-                        }
-                        scale = newScale
-                        onZoomChanged(newScale > 1f)
+                ,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(item.id, fittedWidthPx, fittedHeightPx) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedPointers = event.changes.count { it.pressed }
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val handlesGesture = scale > 1f || pressedPointers > 1 || zoomChange != 1f
+                            if (handlesGesture) {
+                                val previousScale = scale
+                                val newScale = (previousScale * zoomChange).coerceIn(1f, 5f)
+                                val maxX = fittedWidthPx * (newScale - 1f) / 2f
+                                val maxY = fittedHeightPx * (newScale - 1f) / 2f
+                                val atLeftBoundary = offset.x >= maxX - 1f
+                                val atRightBoundary = offset.x <= -maxX + 1f
+                                val pagingOutward = pressedPointers == 1 &&
+                                    kotlin.math.abs(panChange.x) > kotlin.math.abs(panChange.y) &&
+                                    ((atLeftBoundary && panChange.x > 0f) ||
+                                        (atRightBoundary && panChange.x < 0f))
+                                if (!pagingOutward) {
+                                    if (newScale == 1f) {
+                                        offset = Offset.Zero
+                                    } else {
+                                        val appliedZoom = newScale / previousScale
+                                        val centroid = event.changes
+                                            .filter { it.pressed }
+                                            .map { it.position }
+                                            .reduceOrNull { total, position -> total + position }
+                                            ?.let { it / pressedPointers.coerceAtLeast(1).toFloat() }
+                                            ?: Offset(size.width / 2f, size.height / 2f)
+                                        val centroidFromCenter = centroid -
+                                            Offset(size.width / 2f, size.height / 2f)
+                                        val anchoredOffset = offset +
+                                            (centroidFromCenter - offset) * (1f - appliedZoom) +
+                                            panChange
+                                        offset = Offset(
+                                            x = anchoredOffset.x.coerceIn(-maxX, maxX),
+                                            y = anchoredOffset.y.coerceIn(-maxY, maxY),
+                                        )
+                                    }
+                                    scale = newScale
+                                    event.changes.forEach { change -> change.consume() }
+                                    val onHorizontalBoundary = newScale == 1f ||
+                                        offset.x >= maxX - 1f || offset.x <= -maxX + 1f
+                                    onPagerScrollEnabledChange(onHorizontalBoundary)
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
                 },
         )
