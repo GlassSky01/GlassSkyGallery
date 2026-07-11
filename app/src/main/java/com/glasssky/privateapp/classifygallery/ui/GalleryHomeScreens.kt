@@ -58,6 +58,7 @@ fun HomeScreen(
     onOpenDetail: (List<MediaItem>, Int, String) -> Unit,
     onImport: (List<MediaItem>, Set<Long>) -> Unit,
     onCompress: (List<MediaItem>) -> Unit,
+    onRefresh: () -> Unit,
     onImportMigration: () -> Unit,
     onExportMigration: () -> Unit,
     onUpdateColumns: (Int) -> Unit,
@@ -116,6 +117,7 @@ fun HomeScreen(
                         BottomTab.Albums -> "图集"
                         BottomTab.Categories -> "分类"
                     },
+                    onRefresh = onRefresh,
                     onImportMigration = onImportMigration,
                     onExportMigration = onExportMigration,
                 )

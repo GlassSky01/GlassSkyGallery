@@ -6,12 +6,6 @@
 
 package com.glasssky.privateapp.classifygallery.ui
 
-import android.media.MediaMetadataRetriever
-import androidx.compose.foundation.Image
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.graphics.asImageBitmap
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,6 +60,8 @@ import androidx.media3.common.MediaItem as PlayerMediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.request.videoFrameMillis
 import com.glasssky.privateapp.classifygallery.data.model.CategorySummary
 import com.glasssky.privateapp.classifygallery.data.model.MediaItem
 import com.glasssky.privateapp.classifygallery.data.model.MediaKind
@@ -78,39 +74,20 @@ fun MediaThumbnail(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
 ) {
-    if (item.kind != MediaKind.Video) {
-        AsyncImage(
-            model = item.uri,
-            contentDescription = contentDescription,
-            modifier = modifier,
-            contentScale = contentScale,
-        )
-        return
-    }
-
     val context = LocalContext.current
-    val frame by produceState<android.graphics.Bitmap?>(initialValue = null, item.uri) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                MediaMetadataRetriever().use { retriever ->
-                    retriever.setDataSource(context, item.uri)
-                    retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                }
-            }.getOrNull()
-        }
+    val model = remember(item.uri, item.kind) {
+        ImageRequest.Builder(context)
+            .data(item.uri)
+            .apply { if (item.kind == MediaKind.Video) videoFrameMillis(0) }
+            .crossfade(false)
+            .build()
     }
-    if (frame != null) {
-        Image(
-            bitmap = frame!!.asImageBitmap(),
-            contentDescription = contentDescription,
-            modifier = modifier,
-            contentScale = contentScale,
-        )
-    } else {
-        Box(modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = contentDescription)
-        }
-    }
+    AsyncImage(
+        model = model,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        contentScale = contentScale,
+    )
 }
 
 @Composable
@@ -157,8 +134,8 @@ fun Filmstrip(
                     modifier = Modifier.width(slotWidth),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AsyncImage(
-                        model = item.uri,
+                    MediaThumbnail(
+                        item = item,
                         contentDescription = item.displayName,
                         modifier = Modifier
                             .width(if (isCurrent) 50.dp else 36.dp)
@@ -235,8 +212,8 @@ fun MediaGridCell(
             .aspectRatio(1f)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
-        AsyncImage(
-            model = item.uri,
+        MediaThumbnail(
+            item = item,
             contentDescription = item.displayName,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
@@ -358,8 +335,8 @@ fun AlbumCard(
             contentAlignment = Alignment.Center,
         ) {
             if (cover != null) {
-                AsyncImage(
-                    model = cover.uri,
+                MediaThumbnail(
+                    item = cover,
                     contentDescription = title,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,

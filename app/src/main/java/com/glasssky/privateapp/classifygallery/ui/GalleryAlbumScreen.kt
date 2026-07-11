@@ -41,6 +41,7 @@ fun AlbumScreen(
     sortMode: SortMode,
     editable: Boolean,
     onBack: () -> Unit,
+    onRefresh: () -> Unit,
     onSetSortMode: (SortMode) -> Unit,
     onOpenDetail: (List<MediaItem>, Int, String) -> Unit,
     onUpdateColumns: (Int) -> Unit,
@@ -125,6 +126,7 @@ fun AlbumScreen(
                     editable = selectionEnabled,
                     expanded = albumMenuExpanded,
                     onBack = onBack,
+                    onRefresh = onRefresh,
                     onToggleExpanded = { albumMenuExpanded = !albumMenuExpanded },
                     onDismissMenu = { albumMenuExpanded = false },
                     onSelect = {

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -37,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import kotlin.math.floor
 
 @Composable
 fun GridPositionScrollbar(
@@ -49,17 +52,19 @@ fun GridPositionScrollbar(
     val scrollScope = rememberCoroutineScope()
     var scrollJob by remember { mutableStateOf<Job?>(null) }
     var dragging by remember { mutableStateOf(false) }
+    var draggedKnobOffsetPx by remember { mutableFloatStateOf(0f) }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().padding(bottom = 56.dp)) {
         val density = LocalDensity.current
         val laneWidth = maxWidth / 8
         val knobWidth = laneWidth / 2
-        val knobHeight = knobWidth * 2
+        val knobHeight = knobWidth * 2.75f
         val maxOffsetPx = with(density) { (maxHeight - knobHeight).coerceAtLeast(0.dp).toPx() }
-        val knobOffsetPx = maxOffsetPx * listScrollProgress(listState, itemCount)
+        val listKnobOffsetPx = maxOffsetPx * listScrollProgress(listState, itemCount)
+        val knobOffsetPx = if (dragging) draggedKnobOffsetPx else listKnobOffsetPx
         val currentKnobOffsetPx by rememberUpdatedState(knobOffsetPx)
         val knobOffsetDp = with(density) { knobOffsetPx.toDp() }
-        val iconSize = knobWidth * 0.55f
+        val iconSize = knobWidth * 1.1f
         val knobAlpha = if (listState.isScrollInProgress || dragging) 0.5f else 0.28f
 
         Box(
@@ -72,7 +77,7 @@ fun GridPositionScrollbar(
                         val knobWidthPx = size.width.toFloat() / 2f
                         val knobLeftPx = (size.width.toFloat() - knobWidthPx) / 2f
                         val knobRightPx = knobLeftPx + knobWidthPx
-                        val knobHeightPx = knobWidthPx * 2f
+                        val knobHeightPx = knobWidthPx * 2.75f
                         val knobTopPx = currentKnobOffsetPx
                         val knobBottomPx = knobTopPx + knobHeightPx
 
@@ -86,6 +91,7 @@ fun GridPositionScrollbar(
 
                         dragging = true
                         var dragKnobOffsetPx = currentKnobOffsetPx
+                        draggedKnobOffsetPx = dragKnobOffsetPx
                         var previousY = firstDown.position.y
                         try {
                             while (true) {
@@ -96,12 +102,18 @@ fun GridPositionScrollbar(
                                 previousY = change.position.y
                                 if (deltaY != 0f && maxOffsetPx > 0f) {
                                     dragKnobOffsetPx = (dragKnobOffsetPx + deltaY).coerceIn(0f, maxOffsetPx)
-                                    val targetIndex = ((dragKnobOffsetPx / maxOffsetPx) * (itemCount - 1))
-                                        .roundToInt()
+                                    draggedKnobOffsetPx = dragKnobOffsetPx
+                                    val progress = dragKnobOffsetPx / maxOffsetPx
+                                    val averageItemSize = averageVisibleItemSize(listState) ?: 1f
+                                    val targetDistance = progress * estimatedScrollableDistance(listState, itemCount)
+                                    val targetIndex = floor(targetDistance / averageItemSize).toInt()
                                         .coerceIn(0, itemCount - 1)
+                                    val targetOffset = (targetDistance - targetIndex * averageItemSize)
+                                        .roundToInt()
+                                        .coerceAtLeast(0)
                                     scrollJob?.cancel()
                                     scrollJob = scrollScope.launch {
-                                        listState.scrollToItem(targetIndex)
+                                        listState.scrollToItem(targetIndex, targetOffset)
                                     }
                                 }
                                 change.consume()

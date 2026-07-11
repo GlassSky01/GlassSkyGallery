@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 enum class BottomTab {
@@ -63,6 +65,7 @@ data class GalleryUiState(
 class GalleryViewModel(
     private val repository: LibraryRepository,
 ) : ViewModel() {
+    private var busyJob: Job? = null
     private val _uiState = MutableStateFlow(GalleryUiState())
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
 
@@ -135,6 +138,24 @@ class GalleryViewModel(
             is Route.Detail -> currentRoute.allowImport
         }
         openDetail(items, index, title, editable, allowImport)
+    }
+
+    fun refreshApp() {
+        busyJob?.cancel()
+        busyJob = viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, busyTitle = "正在刷新相册", busyCompleted = 0, busyTotal = 0) }
+            try {
+                repository.refresh()
+                _uiState.update { it.copy(message = "相册已刷新") }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(message = "刷新已取消") }
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(message = error.message ?: "刷新失败") }
+            } finally {
+                _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
+                busyJob = null
+            }
+        }
     }
 
     fun openDetail(
@@ -211,7 +232,7 @@ class GalleryViewModel(
     fun compressMedia(items: List<MediaItem>, uri: Uri?) {
         if (uri == null || items.isEmpty()) return
         progressRepositoryTask(title = "正在导出图片", successText = "压缩包已生成") { onProgress ->
-            repository.compressMediaToZip(items, uri, onProgress)
+            repository.compressMediaTo7z(items, uri, onProgress)
         }
     }
 
@@ -335,12 +356,17 @@ class GalleryViewModel(
         _uiState.update { it.copy(message = null) }
     }
 
+    fun cancelBusyOperation() {
+        busyJob?.cancel()
+    }
+
     private fun progressRepositoryTask(
         title: String,
         successText: String,
         block: suspend ((Int, Int) -> Unit) -> Unit,
     ) {
-        viewModelScope.launch {
+        busyJob?.cancel()
+        busyJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(isBusy = true, busyTitle = title, busyCompleted = 0, busyTotal = 0)
             }
@@ -349,23 +375,34 @@ class GalleryViewModel(
                     it.copy(busyCompleted = completed.coerceAtLeast(0), busyTotal = total.coerceAtLeast(0))
                 }
             }
-            runCatching { block(onProgress) }
-                .onSuccess { _uiState.update { it.copy(message = successText) } }
-                .onFailure { error ->
-                    _uiState.update { it.copy(message = error.message ?: "操作失败") }
-                }
-            _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
+            try {
+                block(onProgress)
+                _uiState.update { it.copy(message = successText) }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(message = "操作已取消") }
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(message = error.message ?: "操作失败") }
+            } finally {
+                _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
+                busyJob = null
+            }
         }
     }
     private fun repositoryTask(successText: String, block: suspend () -> Unit) {
-        viewModelScope.launch {
+        busyJob?.cancel()
+        busyJob = viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, busyTitle = "正在处理", busyCompleted = 0, busyTotal = 0) }
-            runCatching { block() }
-                .onSuccess { _uiState.update { it.copy(message = successText) } }
-                .onFailure { error ->
-                    _uiState.update { it.copy(message = error.message ?: "操作失败") }
-                }
-            _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
+            try {
+                block()
+                _uiState.update { it.copy(message = successText) }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(message = "操作已取消") }
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(message = error.message ?: "操作失败") }
+            } finally {
+                _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
+                busyJob = null
+            }
         }
     }
 }

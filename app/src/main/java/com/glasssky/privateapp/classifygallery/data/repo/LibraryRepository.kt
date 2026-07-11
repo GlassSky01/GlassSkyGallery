@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import com.glasssky.privateapp.classifygallery.data.db.AlbumCoverEntity
 import com.glasssky.privateapp.classifygallery.data.db.LibraryDao
@@ -20,6 +21,7 @@ import com.glasssky.privateapp.classifygallery.data.model.compareByChinese
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.nio.file.attribute.FileTime
@@ -38,6 +40,11 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
+import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
+import org.apache.commons.compress.archivers.sevenz.SevenZMethod
+import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -431,25 +438,69 @@ class LibraryRepository(
         onProgress(100, 100)
     }
 
-    suspend fun compressMediaToZip(items: List<MediaItem>, targetUri: Uri, onProgress: (Int, Int) -> Unit = { _, _ -> }) = withContext(Dispatchers.IO) {
+    suspend fun compressMediaTo7z(items: List<MediaItem>, targetUri: Uri, onProgress: (Int, Int) -> Unit = { _, _ -> }) = withContext(Dispatchers.IO) {
         if (items.isEmpty()) return@withContext
-        context.contentResolver.openOutputStream(targetUri)?.use { output ->
-            ZipOutputStream(BufferedOutputStream(output)).use { zip ->
-                zip.setLevel(Deflater.NO_COMPRESSION)
-                zip.putNextEntry(ZipEntry("manifest.json"))
-                zip.write(buildSelectionManifest(items).toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-
+        val folderName = archiveBaseName(targetUri)
+        context.contentResolver.openFileDescriptor(targetUri, "rw")?.use { descriptor ->
+            FileOutputStream(descriptor.fileDescriptor).channel.use { channel ->
+                channel.truncate(0)
+                SevenZOutputFile(channel).use { sevenZ ->
+                    sevenZ.setContentCompression(SevenZMethod.LZMA2)
+                    sevenZ.putArchiveEntry(SevenZArchiveEntry().apply {
+                        name = "$folderName/"
+                        isDirectory = true
+                    })
+                    sevenZ.closeArchiveEntry()
+                    val usedNames = mutableSetOf<String>()
                 items.forEachIndexed { index, item ->
-                    zip.putNextEntry(mediaZipEntry(selectedMediaArchivePath(item), item))
+                        coroutineContext.ensureActive()
+                        val fileName = uniqueArchiveFileName(item.displayName, usedNames)
+                        val entry = SevenZArchiveEntry().apply {
+                            name = "$folderName/$fileName"
+                            size = item.sizeBytes
+                            if (item.createdTimestamp > 0L) creationTime = FileTime.fromMillis(item.createdTimestamp)
+                            if (item.savedTimestamp > 0L) accessTime = FileTime.fromMillis(item.savedTimestamp)
+                            if (item.dateModified > 0L) lastModifiedTime = FileTime.fromMillis(item.dateModified)
+                        }
+                        sevenZ.putArchiveEntry(entry)
                     context.contentResolver.openInputStream(item.uri)?.use { input ->
-                        input.copyTo(zip)
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                sevenZ.write(buffer, 0, count)
+                            }
                     } ?: throw IOException("无法读取 ${item.displayName}")
-                    zip.closeEntry()
+                        sevenZ.closeArchiveEntry()
                     onProgress(index + 1, items.size)
+                }
                 }
             }
         } ?: throw IOException("无法创建压缩包")
+    }
+
+    private fun archiveBaseName(targetUri: Uri): String {
+        val displayName = context.contentResolver.query(
+            targetUri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+        return displayName.orEmpty().substringBeforeLast('.').ifBlank { "所选原图" }
+    }
+
+    private fun uniqueArchiveFileName(displayName: String, usedNames: MutableSet<String>): String {
+        if (usedNames.add(displayName)) return displayName
+        val dotIndex = displayName.lastIndexOf('.')
+        val base = if (dotIndex > 0) displayName.substring(0, dotIndex) else displayName
+        val extension = if (dotIndex > 0) displayName.substring(dotIndex) else ""
+        var suffix = 2
+        while (!usedNames.add("$base ($suffix)$extension")) suffix += 1
+        return "$base ($suffix)$extension"
     }
 
     suspend fun renameMedia(item: MediaItem, newName: String) = withContext(Dispatchers.IO) {

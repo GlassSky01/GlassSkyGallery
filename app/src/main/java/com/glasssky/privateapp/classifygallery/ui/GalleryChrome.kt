@@ -42,6 +42,9 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
@@ -68,6 +71,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -276,6 +281,7 @@ fun AlbumTopBar(
     editable: Boolean,
     expanded: Boolean,
     onBack: () -> Unit,
+    onRefresh: () -> Unit,
     onToggleExpanded: () -> Unit,
     onDismissMenu: () -> Unit,
     onSelect: () -> Unit,
@@ -307,6 +313,9 @@ fun AlbumTopBar(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(end = 8.dp),
                 )
+            }
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "刷新相册")
             }
             Box {
                 IconButton(onClick = onToggleExpanded) {
@@ -461,7 +470,6 @@ fun DetailActionBar(
     onCompress: () -> Unit,
     onTag: () -> Unit,
     onDelete: () -> Unit,
-    onSetCover: () -> Unit,
     onCopy: () -> Unit,
     onRename: () -> Unit,
     onInfo: () -> Unit,
@@ -505,13 +513,6 @@ fun DetailActionBar(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
             ) {
-                DropdownMenuItem(
-                    text = { Text("设为图集封面") },
-                    onClick = {
-                        expanded = false
-                        onSetCover()
-                    },
-                )
                 DropdownMenuItem(
                     text = { Text("复制到图集") },
                     onClick = {
@@ -592,10 +593,14 @@ fun BusyOverlay(
     title: String,
     completed: Int,
     total: Int,
+    onCancel: () -> Unit,
 ) {
     var minimized by rememberSaveable { mutableStateOf(false) }
+    var confirmCancel by rememberSaveable { mutableStateOf(false) }
     var offsetX by rememberSaveable { mutableFloatStateOf(0f) }
     var offsetY by rememberSaveable { mutableFloatStateOf(0f) }
+    var panelHeightPx by rememberSaveable { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
     val dragModifier = Modifier
         .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
         .pointerInput(Unit) {
@@ -612,7 +617,19 @@ fun BusyOverlay(
     ) {
         if (minimized) {
             Surface(
-                modifier = dragModifier,
+                modifier = Modifier
+                    .offset {
+                        val rightOffset = with(density) { 100.dp.toPx() }
+                        val topOffset = -panelHeightPx / 2f + with(density) { 30.dp.toPx() }
+                        IntOffset((offsetX + rightOffset).roundToInt(), (offsetY + topOffset).roundToInt())
+                    }
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            offsetX += dragAmount.x
+                            offsetY += dragAmount.y
+                        }
+                    },
                 shape = androidx.compose.foundation.shape.CircleShape,
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -623,7 +640,7 @@ fun BusyOverlay(
             }
         } else {
             Surface(
-                modifier = dragModifier.width(260.dp),
+                modifier = dragModifier.width(260.dp).onSizeChanged { panelHeightPx = it.height.toFloat() },
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -657,9 +674,28 @@ fun BusyOverlay(
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
                     }
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = { confirmCancel = true }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "取消当前操作")
+                        }
+                    }
                 }
             }
         }
+    }
+    if (confirmCancel) {
+        AlertDialog(
+            onDismissRequest = { confirmCancel = false },
+            title = { Text("取消当前操作？") },
+            text = { Text("已经生成的文件会保留，尚未处理的内容将停止。") },
+            confirmButton = {
+                TextButton(onClick = { confirmCancel = false; onCancel() }) { Text("确认取消") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCancel = false }) { Text("继续加载") }
+            },
+        )
     }
 }
 @Composable

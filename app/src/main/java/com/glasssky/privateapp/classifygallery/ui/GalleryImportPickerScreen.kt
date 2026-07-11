@@ -165,8 +165,8 @@ fun ImportPickerScreen(
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 if (option.cover != null) {
-                                                    AsyncImage(
-                                                        model = option.cover.uri,
+                                                    MediaThumbnail(
+                                                        item = option.cover,
                                                         contentDescription = option.title,
                                                         modifier = Modifier.fillMaxSize(),
                                                         contentScale = ContentScale.Crop,

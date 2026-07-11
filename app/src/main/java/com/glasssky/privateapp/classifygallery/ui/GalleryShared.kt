@@ -95,3 +95,9 @@ fun defaultZipName(prefix: String): String {
         .format(java.util.Date())
     return "$prefix-$stamp.zip"
 }
+
+fun default7zName(prefix: String): String {
+    val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.getDefault())
+        .format(java.util.Date())
+    return "$prefix-$stamp.7z"
+}

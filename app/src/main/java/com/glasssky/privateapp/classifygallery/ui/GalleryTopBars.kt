@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -28,6 +29,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun HomeMainTopBar(
     title: String,
+    onRefresh: () -> Unit,
     onImportMigration: () -> Unit,
     onExportMigration: () -> Unit,
 ) {
@@ -50,6 +52,9 @@ fun HomeMainTopBar(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "刷新相册")
+            }
             Box {
                 IconButton(onClick = { expanded = true }) {
                     Icon(Icons.Rounded.MoreVert, contentDescription = "更多")

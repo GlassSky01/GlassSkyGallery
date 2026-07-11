@@ -6,24 +6,17 @@
 
 package com.glasssky.privateapp.classifygallery.ui
 
-import kotlin.math.roundToInt
-
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material3.IconButton
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.zIndex
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,7 +65,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -273,45 +265,14 @@ fun TagManagementDialog(
     var createGroup by rememberSaveable { mutableStateOf(false) }
     var createTagGroupId by rememberSaveable { mutableStateOf<Long?>(null) }
     var collapsedGroupIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
-    var draggedGroupId by remember { mutableStateOf<Long?>(null) }
-    var draggedTag by remember { mutableStateOf<TagEntity?>(null) }
-    var dragDelta by remember { mutableFloatStateOf(0f) }
     var groups by remember { mutableStateOf(snapshot.tagGroups.sortedWith(compareBy<TagGroupEntity> { it.sortOrder }.thenBy { it.id })) }
     var tags by remember { mutableStateOf(snapshot.tags.sortedWith(compareBy<TagEntity> { it.sortOrder }.thenBy { it.id })) }
     LaunchedEffect(snapshot.tagGroups) {
-        if (draggedGroupId == null) {
-            groups = snapshot.tagGroups.sortedWith(compareBy<TagGroupEntity> { it.sortOrder }.thenBy { it.id })
-        }
+        groups = snapshot.tagGroups.sortedWith(compareBy<TagGroupEntity> { it.sortOrder }.thenBy { it.id })
     }
     LaunchedEffect(snapshot.tags) {
-        if (draggedTag == null) {
-            tags = snapshot.tags.sortedWith(compareBy<TagEntity> { it.sortOrder }.thenBy { it.id })
-        }
+        tags = snapshot.tags.sortedWith(compareBy<TagEntity> { it.sortOrder }.thenBy { it.id })
     }
-    val draggedGroupIndex = groups.indexOfFirst { it.id == draggedGroupId }
-    val remainingGroups = groups.filterNot { it.id == draggedGroupId }
-    val targetGroupIndex = if (draggedGroupIndex >= 0) {
-        (draggedGroupIndex + (dragDelta / 64f).roundToInt()).coerceIn(0, remainingGroups.size)
-    } else -1
-    val tagDropSlots = groups.flatMap { group ->
-        val groupTags = tags.filter { it.groupId == group.id && it.id != draggedTag?.id }
-        if (group.id in collapsedGroupIds) {
-            listOf(TagDropSlot(group.id, groupTags.size))
-        } else {
-            (0..groupTags.size).map { TagDropSlot(group.id, it) }
-        }
-    }
-    val sourceTagSlotIndex = draggedTag?.let { tag ->
-        val precedingGroups = groups.takeWhile { it.id != tag.groupId }
-        precedingGroups.sumOf { group ->
-            val count = tags.count { it.groupId == group.id && it.id != tag.id }
-            if (group.id in collapsedGroupIds) 1 else count + 1
-        } + tags.filter { it.groupId == tag.groupId && it.id != tag.id }
-            .indexOfFirst { it.sortOrder >= tag.sortOrder }.let { if (it < 0) tags.count { item -> item.groupId == tag.groupId && item.id != tag.id } else it }
-    } ?: -1
-    val targetTagSlot = if (sourceTagSlotIndex >= 0 && tagDropSlots.isNotEmpty()) {
-        tagDropSlots[(sourceTagSlotIndex + (dragDelta / 72f).roundToInt()).coerceIn(0, tagDropSlots.lastIndex)]
-    } else null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -326,83 +287,34 @@ fun TagManagementDialog(
                     CreateTagGroupRow(onClick = { createGroup = true })
                 }
                 groups.forEach { group ->
-                    val remainingGroupIndex = remainingGroups.indexOfFirst { it.id == group.id }
-                    if (draggedGroupId != null && group.id != draggedGroupId && targetGroupIndex == remainingGroupIndex) {
-                        item(key = "group-gap-${group.id}") { Spacer(Modifier.height(28.dp)) }
-                    }
                     item(key = "group-${group.id}") {
                         TagManagementGroupRow(
                             group = group,
                             collapsed = group.id in collapsedGroupIds,
-                            dragging = draggedGroupId == group.id,
-                            dragOffset = if (draggedGroupId == group.id) dragDelta else 0f,
                             onClick = { target = TagManagementTarget.Group(group) },
                             onToggle = {
                                 collapsedGroupIds = if (group.id in collapsedGroupIds) {
                                     collapsedGroupIds - group.id
                                 } else collapsedGroupIds + group.id
                             },
-                            onDragStart = {
-                                draggedGroupId = group.id
-                                dragDelta = 0f
-                            },
-                            onDrag = { dragDelta += it },
-                            onDragEnd = {
-                                if (targetGroupIndex >= 0) {
-                                    val reordered = remainingGroups.toMutableList().apply {
-                                        add(targetGroupIndex, group)
-                                    }
-                                    groups = reordered
-                                    onReorderGroups(reordered.map { it.id })
-                                }
-                                draggedGroupId = null
-                                dragDelta = 0f
-                            },
                         )
                     }
-                    if (draggedGroupId == null && group.id !in collapsedGroupIds) {
+                    if (group.id !in collapsedGroupIds) {
                         val groupTags = tags.filter { it.groupId == group.id }
-                        itemsIndexed(groupTags, key = { _, tag -> "tag-${tag.id}" }) { tagIndex, tag ->
-                            val visibleTagIndex = groupTags.take(tagIndex).count { it.id != draggedTag?.id }
-                            if (draggedTag != null && targetTagSlot == TagDropSlot(group.id, visibleTagIndex)) {
-                                Spacer(Modifier.height(32.dp))
-                            }
+                        items(groupTags, key = { tag -> "tag-${tag.id}" }) { tag ->
                             TagManagementTagRow(
                                 tag = tag,
                                 cover = snapshot.libraryMedia.firstOrNull {
                                     snapshot.tagsOf(it.id).any { item -> item.id == tag.id }
                                 },
                                 count = snapshot.tagUsageCount(tag.id),
-                                dragging = draggedTag?.id == tag.id,
-                                dragOffset = if (draggedTag?.id == tag.id) dragDelta else 0f,
                                 onClick = { target = TagManagementTarget.Tag(tag) },
-                                onDragStart = {
-                                    draggedTag = tag
-                                    dragDelta = 0f
-                                },
-                                onDrag = { dragDelta += it },
-                                onDragEnd = {
-                                    targetTagSlot?.let { slot ->
-                                        val targetTags = tags.filter { it.groupId == slot.groupId && it.id != tag.id }.toMutableList()
-                                        targetTags.add(slot.tagIndex.coerceIn(0, targetTags.size), tag.copy(groupId = slot.groupId))
-                                        tags = tags.filterNot { it.id == tag.id || it.groupId == slot.groupId } + targetTags
-                                        onMoveAndReorderTag(tag.id, slot.groupId, targetTags.map { it.id })
-                                    }
-                                    draggedTag = null
-                                    dragDelta = 0f
-                                },
                             )
-                        }
-                        if (draggedTag != null && targetTagSlot == TagDropSlot(group.id, groupTags.count { it.id != draggedTag?.id })) {
-                            item(key = "tag-gap-end-${group.id}") { Spacer(Modifier.height(32.dp)) }
                         }
                         item(key = "create-tag-${group.id}") {
                             CreateTagRow(onClick = { createTagGroupId = group.id })
                         }
                     }
-                }
-                if (draggedGroupId != null && targetGroupIndex == remainingGroups.size) {
-                    item(key = "group-gap-end") { Spacer(Modifier.height(28.dp)) }
                 }
             }
         },
@@ -413,6 +325,14 @@ fun TagManagementDialog(
         is TagManagementTarget.Group -> ActionChoiceDialog(
             title = currentTarget.group.name,
             actions = buildList {
+                val index = groups.indexOfFirst { it.id == currentTarget.group.id }
+                if (index > 0) add("上移" to {
+                    val reordered = groups.toMutableList()
+                    val moved = reordered.removeAt(index)
+                    reordered.add(index - 1, moved)
+                    groups = reordered
+                    onReorderGroups(reordered.map { it.id })
+                })
                 add("重命名" to { renameTarget = currentTarget })
                 if (!currentTarget.group.isDefault) add("删除" to { onDeleteGroup(currentTarget.group.id) })
             },
@@ -421,11 +341,20 @@ fun TagManagementDialog(
         )
         is TagManagementTarget.Tag -> ActionChoiceDialog(
             title = currentTarget.tag.name,
-            actions = listOf(
-                "重命名" to { renameTarget = currentTarget },
-                "修改组" to { moveTarget = currentTarget.tag },
-                "删除" to { onDeleteTag(currentTarget.tag.id) },
-            ),
+            actions = buildList {
+                val groupTags = tags.filter { it.groupId == currentTarget.tag.groupId }
+                val index = groupTags.indexOfFirst { it.id == currentTarget.tag.id }
+                if (index > 0) add("上移" to {
+                    val reordered = groupTags.toMutableList()
+                    val moved = reordered.removeAt(index)
+                    reordered.add(index - 1, moved)
+                    tags = tags.filterNot { it.groupId == currentTarget.tag.groupId } + reordered
+                    onMoveAndReorderTag(currentTarget.tag.id, currentTarget.tag.groupId, reordered.map { it.id })
+                })
+                add("重命名" to { renameTarget = currentTarget })
+                add("修改组" to { moveTarget = currentTarget.tag })
+                add("删除" to { onDeleteTag(currentTarget.tag.id) })
+            },
             onDismiss = { target = null },
             onActionChosen = { it(); target = null },
         )
@@ -447,7 +376,7 @@ fun TagManagementDialog(
     moveTarget?.let { tag ->
         MoveTagDialog(
             tag = tag,
-            groups = snapshot.tagGroups,
+            groups = groups,
             onDismiss = { moveTarget = null },
             onMove = { groupId -> onMoveTag(tag.id, groupId); moveTarget = null },
         )
@@ -516,27 +445,11 @@ private fun CreateTagRow(onClick: () -> Unit) {
 fun TagManagementGroupRow(
     group: TagGroupEntity,
     collapsed: Boolean,
-    dragging: Boolean,
-    dragOffset: Float,
     onClick: () -> Unit,
     onToggle: () -> Unit,
-    onDragStart: () -> Unit,
-    onDrag: (Float) -> Unit,
-    onDragEnd: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .zIndex(if (dragging) 2f else 0f)
-            .detachedDragLayout(dragging, dragOffset)
-            .pointerInput(group.id) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { onDragStart() },
-                    onDrag = { change, amount -> change.consume(); onDrag(amount.y) },
-                    onDragEnd = onDragEnd,
-                    onDragCancel = onDragEnd,
-                )
-            },
+        modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -558,26 +471,10 @@ fun TagManagementTagRow(
     tag: TagEntity,
     cover: MediaItem?,
     count: Int,
-    dragging: Boolean,
-    dragOffset: Float,
     onClick: () -> Unit,
-    onDragStart: () -> Unit,
-    onDrag: (Float) -> Unit,
-    onDragEnd: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .zIndex(if (dragging) 2f else 0f)
-            .detachedDragLayout(dragging, dragOffset)
-            .pointerInput(tag.id) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { onDragStart() },
-                    onDrag = { change, amount -> change.consume(); onDrag(amount.y) },
-                    onDragEnd = onDragEnd,
-                    onDragCancel = onDragEnd,
-                )
-            },
+        modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -603,22 +500,6 @@ fun TagManagementTagRow(
     }
 }
 
-private data class TagDropSlot(val groupId: Long, val tagIndex: Int)
-
-private fun Modifier.detachedDragLayout(dragging: Boolean, dragOffset: Float): Modifier = layout { measurable, constraints ->
-    val placeable = measurable.measure(constraints)
-    if (dragging) {
-        layout(placeable.width, 0) {
-            placeable.placeRelativeWithLayer(0, 0) {
-                translationY = dragOffset
-            }
-        }
-    } else {
-        layout(placeable.width, placeable.height) {
-            placeable.placeRelative(0, 0)
-        }
-    }
-}
 @Composable
 fun MoveTagDialog(
     tag: TagEntity,

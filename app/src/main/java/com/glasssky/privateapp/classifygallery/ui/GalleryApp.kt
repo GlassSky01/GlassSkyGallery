@@ -43,7 +43,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
         viewModel.exportMigrationPackage(uri)
     }
     val compressSelectionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/zip"),
+        contract = ActivityResultContracts.CreateDocument("application/x-7z-compressed"),
     ) { uri ->
         viewModel.compressMedia(pendingCompressedItems, uri)
         pendingCompressedItems = emptyList()
@@ -87,8 +87,9 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onImport = viewModel::importMedia,
                     onCompress = { items ->
                         pendingCompressedItems = items
-                        compressSelectionLauncher.launch(defaultZipName("所选原图"))
+                        compressSelectionLauncher.launch(default7zName("所选原图"))
                     },
+                    onRefresh = viewModel::refreshApp,
                     onImportMigration = { importMigrationLauncher.launch(arrayOf("application/zip", "*/*")) },
                     onExportMigration = {
                         exportMigrationLauncher.launch(defaultZipName("分类图库迁移"))
@@ -122,6 +123,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     sortMode = uiState.sortMode,
                     editable = route.editable,
                     onBack = viewModel::navigateBack,
+                    onRefresh = viewModel::refreshApp,
                     onSetSortMode = viewModel::setSortMode,
                     onOpenDetail = viewModel::openDetail,
                     onUpdateColumns = viewModel::updateImageColumns,
@@ -134,7 +136,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onCopyItems = viewModel::copyMedia,
                     onCompressItems = { items ->
                         pendingCompressedItems = items
-                        compressSelectionLauncher.launch(defaultZipName("所选原图"))
+                        compressSelectionLauncher.launch(default7zName("所选原图"))
                     },
                     onSetAlbumCover = viewModel::setAlbumCover,
                     onCreateTag = viewModel::createTag,
@@ -155,12 +157,11 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onImport = { item, tagIds -> viewModel.importMedia(listOf(item), tagIds) },
                     onCompress = { item ->
                         pendingCompressedItems = listOf(item)
-                        compressSelectionLauncher.launch(defaultZipName("所选原图"))
+                        compressSelectionLauncher.launch(default7zName("所选原图"))
                     },
                     onDeleteItem = { item -> viewModel.deleteMedia(listOf(item)) },
                     onRenameItem = viewModel::renameMedia,
                     onCopyItem = { item, albumName -> viewModel.copyMedia(listOf(item), albumName) },
-                    onSetAlbumCover = viewModel::setAlbumCover,
                     onLoadDetails = viewModel::loadDetails,
                     onCreateTag = viewModel::createTag,
                     onCreateTagGroup = viewModel::createTagGroup,
@@ -173,6 +174,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                 title = uiState.busyTitle,
                 completed = uiState.busyCompleted,
                 total = uiState.busyTotal,
+                onCancel = viewModel::cancelBusyOperation,
             )
         }
 
