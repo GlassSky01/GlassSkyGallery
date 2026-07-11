@@ -1,0 +1,413 @@
+package com.glasssky.privateapp.glassskygallery.ui
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.glasssky.privateapp.glassskygallery.data.db.TagEntity
+import com.glasssky.privateapp.glassskygallery.data.model.AlbumSummary
+import com.glasssky.privateapp.glassskygallery.data.model.CategorySummary
+import com.glasssky.privateapp.glassskygallery.data.model.LibrarySnapshot
+import com.glasssky.privateapp.glassskygallery.data.model.MediaItem
+import com.glasssky.privateapp.glassskygallery.data.repo.LibraryRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+enum class BottomTab {
+    Images,
+    Albums,
+    Categories,
+}
+
+enum class SortMode {
+    NewestFirst,
+    OldestFirst,
+    Name,
+}
+
+sealed interface Route {
+    data class Home(val tab: BottomTab) : Route
+    data class Album(
+        val title: String,
+        val albumKey: String? = null,
+        val categoryKey: String? = null,
+        val itemsOverride: List<MediaItem>? = null,
+        val editable: Boolean = false,
+        val backTab: BottomTab = BottomTab.Albums,
+    ) : Route
+    data class Detail(
+        val items: List<MediaItem>,
+        val startIndex: Int,
+        val title: String,
+        val editable: Boolean,
+        val allowImport: Boolean,
+        val backRoute: Route,
+    ) : Route
+}
+
+data class GalleryUiState(
+    val snapshot: LibrarySnapshot = LibrarySnapshot(),
+    val route: Route = Route.Home(BottomTab.Images),
+    val anyTags: Set<Long> = emptySet(),
+    val allTags: Set<Long> = emptySet(),
+    val categorySearchExpanded: Boolean = false,
+    val sortMode: SortMode = SortMode.NewestFirst,
+    val isBusy: Boolean = false,
+    val busyTitle: String = "",
+    val busyCompleted: Int = 0,
+    val busyTotal: Int = 0,
+    val message: String? = null,
+)
+
+class GalleryViewModel(
+    private val repository: LibraryRepository,
+) : ViewModel() {
+    private var busyJob: Job? = null
+    private val _uiState = MutableStateFlow(GalleryUiState())
+    val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
+
+    val detailInfo = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    init {
+        viewModelScope.launch {
+            repository.snapshot.collect { snapshot ->
+                _uiState.update { current -> current.copy(snapshot = snapshot) }
+            }
+        }
+        viewModelScope.launch {
+            repository.refresh()
+        }
+    }
+
+    fun switchTab(tab: BottomTab) {
+        _uiState.update { it.copy(route = Route.Home(tab)) }
+    }
+
+    fun setCategorySearchExpanded(expanded: Boolean) {
+        _uiState.update { it.copy(categorySearchExpanded = expanded) }
+    }
+
+    fun openAlbum(album: AlbumSummary) {
+        _uiState.update {
+            it.copy(
+                route = Route.Album(
+                    title = album.title,
+                    albumKey = album.key,
+                    editable = false,
+                    backTab = BottomTab.Albums,
+                ),
+            )
+        }
+    }
+
+    fun openCategory(category: CategorySummary) {
+        _uiState.update {
+            it.copy(
+                route = Route.Album(
+                    title = category.title,
+                    categoryKey = category.key,
+                    editable = true,
+                    backTab = BottomTab.Categories,
+                ),
+            )
+        }
+    }
+
+    fun openSearchResults(items: List<MediaItem>, title: String = "查看") {
+        _uiState.update {
+            it.copy(
+                route = Route.Album(
+                    title = title,
+                    itemsOverride = items,
+                    editable = true,
+                    backTab = BottomTab.Categories,
+                ),
+            )
+        }
+    }
+
+    fun openDetail(items: List<MediaItem>, index: Int, title: String) {
+        val currentRoute = _uiState.value.route
+        val editable = when (currentRoute) {
+            is Route.Home -> currentRoute.tab == BottomTab.Categories
+            is Route.Album -> currentRoute.editable
+            is Route.Detail -> currentRoute.editable
+        }
+        val allowImport = when (currentRoute) {
+            is Route.Home -> currentRoute.tab == BottomTab.Images
+            is Route.Album -> currentRoute.backTab == BottomTab.Albums
+            is Route.Detail -> currentRoute.allowImport
+        }
+        openDetail(items, index, title, editable, allowImport)
+    }
+
+    fun refreshApp() {
+        busyJob?.cancel()
+        busyJob = viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, busyTitle = "正在刷新相册", busyCompleted = 0, busyTotal = 0) }
+            try {
+                repository.refresh()
+                _uiState.update { it.copy(message = "相册已刷新") }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(message = "刷新已取消") }
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(message = error.message ?: "刷新失败") }
+            } finally {
+                _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
+                busyJob = null
+            }
+        }
+    }
+
+    fun openDetail(
+        items: List<MediaItem>,
+        index: Int,
+        title: String,
+        editable: Boolean,
+        allowImport: Boolean = false,
+    ) {
+        val currentRoute = _uiState.value.route
+        _uiState.update {
+            it.copy(
+                route = Route.Detail(
+                    items = items,
+                    startIndex = index,
+                    title = title,
+                    editable = editable,
+                    allowImport = allowImport,
+                    backRoute = currentRoute,
+                ),
+            )
+        }
+    }
+
+    fun navigateBack() {
+        val route = _uiState.value.route
+        val fallback = when (route) {
+            is Route.Detail -> route.backRoute
+            is Route.Album -> Route.Home(route.backTab)
+            is Route.Home -> route
+        }
+        _uiState.update { it.copy(route = fallback) }
+    }
+
+    fun setSearchAny(tags: Set<Long>) {
+        _uiState.update { it.copy(anyTags = tags) }
+    }
+
+    fun setSearchAll(tags: Set<Long>) {
+        _uiState.update { it.copy(allTags = tags) }
+    }
+
+    fun setSortMode(mode: SortMode) {
+        _uiState.update { it.copy(sortMode = mode) }
+    }
+
+    fun updateImageColumns(value: Int) {
+        viewModelScope.launch {
+            repository.updateImageColumns(value)
+        }
+    }
+
+    fun importMedia(items: List<MediaItem>, tagIds: Set<Long>) {
+        if (items.isEmpty()) return
+        progressRepositoryTask(title = "正在导入图片", successText = "已完成导入与分类") { onProgress ->
+            repository.importIntoLibrary(items, tagIds, onProgress = onProgress)
+        }
+    }
+
+    fun importMigrationPackage(uri: Uri?) {
+        if (uri == null) return
+        progressRepositoryTask(title = "正在导入迁移包", successText = "迁移包已导入") { onProgress ->
+            repository.importLibraryPackage(uri, onProgress)
+        }
+    }
+
+    fun exportMigrationPackage(uri: Uri?) {
+        if (uri == null) return
+        progressRepositoryTask(title = "正在导出迁移包", successText = "迁移包已导出") { onProgress ->
+            repository.exportLibraryPackage(uri, onProgress)
+        }
+    }
+
+    fun compressMedia(items: List<MediaItem>, uri: Uri?) {
+        if (uri == null || items.isEmpty()) return
+        progressRepositoryTask(title = "正在导出图片", successText = "压缩包已生成") { onProgress ->
+            repository.compressMediaTo7z(items, uri, onProgress)
+        }
+    }
+
+    fun saveTags(mediaIds: List<Long>, tagIds: Set<Long>) {
+        progressRepositoryTask(title = "正在保存分类", successText = "分类已保存") { onProgress ->
+            repository.saveTagsForMediaIds(mediaIds, tagIds, onProgress)
+        }
+    }
+
+    fun addTags(mediaIds: List<Long>, tagIds: Set<Long>) {
+        progressRepositoryTask(title = "正在保存分类", successText = "分类已保存") { onProgress ->
+            repository.addTagsForMediaIds(mediaIds, tagIds, onProgress)
+        }
+    }
+
+    fun removeTags(mediaIds: List<Long>, tagIds: Set<Long>) {
+        progressRepositoryTask(title = "正在保存分类", successText = "分类已保存") { onProgress ->
+            repository.removeTagsForMediaIds(mediaIds, tagIds, onProgress)
+        }
+    }
+
+    fun createTag(name: String, groupId: Long, onDone: (Result<Long>) -> Unit) {
+        viewModelScope.launch {
+            val result = repository.createTag(name, groupId)
+            if (result.isFailure) {
+                _uiState.update { it.copy(message = result.exceptionOrNull()?.message ?: "创建标签失败") }
+            }
+            onDone(result)
+        }
+    }
+
+    fun createTagGroup(name: String, onDone: (Result<Long>) -> Unit) {
+        viewModelScope.launch {
+            val result = repository.createTagGroup(name)
+            if (result.isFailure) {
+                _uiState.update { it.copy(message = result.exceptionOrNull()?.message ?: "创建标签组失败") }
+            }
+            onDone(result)
+        }
+    }
+
+    fun renameTag(tagId: Long, name: String) {
+        repositoryTask(successText = "标签已重命名") {
+            repository.renameTag(tagId, name)
+        }
+    }
+
+    fun moveTagToGroup(tagId: Long, groupId: Long) {
+        repositoryTask(successText = "标签组已更新") {
+            repository.moveTagToGroup(tagId, groupId)
+        }
+    }
+
+    fun reorderTagGroups(groupIds: List<Long>) {
+        repositoryTask(successText = "标签组顺序已更新") {
+            repository.reorderTagGroups(groupIds)
+        }
+    }
+
+    fun moveAndReorderTag(tagId: Long, targetGroupId: Long, orderedTagIds: List<Long>) {
+        repositoryTask(successText = "标签顺序已更新") {
+            repository.moveAndReorderTag(tagId, targetGroupId, orderedTagIds)
+        }
+    }
+
+    fun deleteTag(tagId: Long) {
+        repositoryTask(successText = "标签已删除") {
+            repository.deleteTag(tagId)
+        }
+    }
+
+    fun renameTagGroup(groupId: Long, name: String) {
+        repositoryTask(successText = "标签组已重命名") {
+            repository.renameTagGroup(groupId, name)
+        }
+    }
+
+    fun deleteTagGroup(groupId: Long) {
+        repositoryTask(successText = "标签组已删除") {
+            repository.deleteTagGroup(groupId)
+        }
+    }
+
+    fun deleteMedia(items: List<MediaItem>, successText: String = "已删除") {
+        progressRepositoryTask(title = "正在删除图片", successText = successText) { onProgress ->
+            repository.deleteMedia(items, onProgress)
+        }
+    }
+
+    fun renameMedia(item: MediaItem, newName: String) {
+        repositoryTask(successText = "名称已更新") {
+            repository.renameMedia(item, newName)
+        }
+    }
+
+    fun copyMedia(items: List<MediaItem>, targetAlbumName: String) {
+        repositoryTask(successText = "已复制到图集") {
+            repository.copyMediaToAlbum(items, targetAlbumName)
+        }
+    }
+
+    fun renameAlbum(items: List<MediaItem>, newAlbumName: String) {
+        repositoryTask(successText = "图集已重命名") {
+            repository.renameAlbum(items, newAlbumName)
+        }
+    }
+
+    fun setAlbumCover(albumKey: String, mediaId: Long) {
+        repositoryTask(successText = "图集封面已更新") {
+            repository.setAlbumCover(albumKey, mediaId)
+        }
+    }
+
+    fun loadDetails(item: MediaItem) {
+        viewModelScope.launch {
+            detailInfo.value = repository.readDetails(item)
+        }
+    }
+
+    fun consumeMessage() {
+        _uiState.update { it.copy(message = null) }
+    }
+
+    fun cancelBusyOperation() {
+        busyJob?.cancel()
+    }
+
+    private fun progressRepositoryTask(
+        title: String,
+        successText: String,
+        block: suspend ((Int, Int) -> Unit) -> Unit,
+    ) {
+        busyJob?.cancel()
+        busyJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(isBusy = true, busyTitle = title, busyCompleted = 0, busyTotal = 0)
+            }
+            val onProgress: (Int, Int) -> Unit = { completed, total ->
+                _uiState.update {
+                    it.copy(busyCompleted = completed.coerceAtLeast(0), busyTotal = total.coerceAtLeast(0))
+                }
+            }
+            try {
+                block(onProgress)
+                _uiState.update { it.copy(message = successText) }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(message = "操作已取消") }
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(message = error.message ?: "操作失败") }
+            } finally {
+                _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
+                busyJob = null
+            }
+        }
+    }
+    private fun repositoryTask(successText: String, block: suspend () -> Unit) {
+        busyJob?.cancel()
+        busyJob = viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, busyTitle = "正在处理", busyCompleted = 0, busyTotal = 0) }
+            try {
+                block()
+                _uiState.update { it.copy(message = successText) }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(message = "操作已取消") }
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(message = error.message ?: "操作失败") }
+            } finally {
+                _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
+                busyJob = null
+            }
+        }
+    }
+}

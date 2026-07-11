@@ -14,11 +14,11 @@ val keystoreProperties = Properties().apply {
 }
 
 android {
-    namespace = "com.glasssky.privateapp.classifygallery"
+    namespace = "com.glasssky.privateapp.glassskygallery"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.yinbo.privateapp.classifygallery"
+        applicationId = "com.glasssky.privateapp.glassskygallery"
         minSdk = 29
         targetSdk = 34
         versionCode = 1
