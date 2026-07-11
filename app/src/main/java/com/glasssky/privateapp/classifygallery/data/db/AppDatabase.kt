@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AlbumCoverEntity::class,
         MediaMetadataEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -84,12 +84,23 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `tag_groups` ADD COLUMN `sortOrder` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `tags` ADD COLUMN `sortOrder` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `media_metadata` ADD COLUMN `sizeBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `media_metadata` ADD COLUMN `sha256` TEXT")
+                db.execSQL("UPDATE `tag_groups` SET `sortOrder` = `id`")
+                db.execSQL("UPDATE `tag_groups` SET `sortOrder` = 0 WHERE `isDefault` = 1")
+                db.execSQL("UPDATE `tags` SET `sortOrder` = `id`")
+            }
+        }
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context,
                 AppDatabase::class.java,
                 "classify_gallery.db",
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
     }

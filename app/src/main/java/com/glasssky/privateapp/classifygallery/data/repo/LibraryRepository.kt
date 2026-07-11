@@ -28,6 +28,7 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import java.util.zip.Deflater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -126,7 +127,7 @@ class LibraryRepository(
             return@withContext Result.failure(IllegalArgumentException("标签名称不能为空"))
         }
         val resolvedGroupId = dao.getTagGroup(groupId)?.id ?: ensureDefaultGroupId()
-        val id = dao.insertTag(TagEntity(name = cleanName, groupId = resolvedGroupId))
+        val id = dao.insertTag(TagEntity(name = cleanName, groupId = resolvedGroupId, sortOrder = dao.nextTagSortOrder(resolvedGroupId)))
         refresh()
         if (id == -1L) {
             Result.failure(IllegalStateException("标签已存在"))
@@ -140,7 +141,7 @@ class LibraryRepository(
         if (cleanName.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("标签组名称不能为空"))
         }
-        val id = dao.insertTagGroup(TagGroupEntity(name = cleanName))
+        val id = dao.insertTagGroup(TagGroupEntity(name = cleanName, sortOrder = dao.nextTagGroupSortOrder()))
         refresh()
         if (id == -1L) {
             Result.failure(IllegalStateException("标签组已存在"))
@@ -158,10 +159,20 @@ class LibraryRepository(
 
     suspend fun moveTagToGroup(tagId: Long, groupId: Long) = withContext(Dispatchers.IO) {
         val targetGroup = dao.getTagGroup(groupId) ?: throw IllegalArgumentException("标签组不存在")
-        dao.moveTagToGroup(tagId, targetGroup.id)
+        dao.moveTagToGroup(tagId, targetGroup.id, dao.nextTagSortOrder(targetGroup.id))
         refresh()
     }
 
+    suspend fun reorderTagGroups(groupIds: List<Long>) = withContext(Dispatchers.IO) {
+        dao.reorderTagGroups(groupIds)
+        refresh()
+    }
+
+    suspend fun moveAndReorderTag(tagId: Long, targetGroupId: Long, orderedTagIds: List<Long>) = withContext(Dispatchers.IO) {
+        requireNotNull(dao.getTagGroup(targetGroupId)) { "标签组不存在" }
+        dao.moveAndReorderTag(tagId, targetGroupId, orderedTagIds)
+        refresh()
+    }
     suspend fun deleteTag(tagId: Long) = withContext(Dispatchers.IO) {
         dao.deleteTag(tagId)
         refresh()
@@ -220,6 +231,7 @@ class LibraryRepository(
         items: List<MediaItem>,
         tagIds: Set<Long>,
         targetAlbumName: String = intakeAlbumName,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
     ) = withContext(Dispatchers.IO) {
         if (items.isEmpty()) return@withContext
 
@@ -228,7 +240,7 @@ class LibraryRepository(
         val resolvedMediaIds = linkedSetOf<Long>()
         val targetRelativePath = libraryAlbumRelativePath(targetAlbumName)
 
-        items.forEach { item ->
+        items.forEachIndexed { index, item ->
             val fingerprint = mediaFingerprint(item)
             val existing = existingByFingerprint[fingerprint]
             if (existing != null) {
@@ -254,6 +266,7 @@ class LibraryRepository(
                 existingByFingerprint[fingerprint] = imported
                 resolvedMediaIds += newId
             }
+            onProgress(index + 1, items.size)
         }
 
         if (tagIds.isNotEmpty()) {
@@ -279,26 +292,28 @@ class LibraryRepository(
         refresh()
     }
 
-    suspend fun exportLibraryPackage(targetUri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun exportLibraryPackage(targetUri: Uri, onProgress: (Int, Int) -> Unit = { _, _ -> }) = withContext(Dispatchers.IO) {
         val state = readCurrentLibraryState()
         context.contentResolver.openOutputStream(targetUri)?.use { output ->
             ZipOutputStream(BufferedOutputStream(output)).use { zip ->
+                zip.setLevel(Deflater.NO_COMPRESSION)
                 zip.putNextEntry(ZipEntry("manifest.json"))
                 zip.write(buildMigrationManifest(state).toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
 
-                state.media.forEach { item ->
+                state.media.forEachIndexed { index, item ->
                     zip.putNextEntry(mediaZipEntry(migrationArchivePath(item), item.dateModified))
                     context.contentResolver.openInputStream(item.uri)?.use { input ->
                         input.copyTo(zip)
                     } ?: throw IOException("无法读取 ${item.displayName}")
                     zip.closeEntry()
+                    onProgress(index + 1, state.media.size)
                 }
             }
         } ?: throw IOException("无法创建迁移包")
     }
 
-    suspend fun importLibraryPackage(sourceUri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun importLibraryPackage(sourceUri: Uri, onProgress: (Int, Int) -> Unit = { _, _ -> }) = withContext(Dispatchers.IO) {
         val groupIdCache = mutableMapOf<String, Long>()
         val tagIdCache = mutableMapOf<String, Long>()
         val importedArchiveIds = mutableMapOf<String, Long>()
@@ -306,6 +321,7 @@ class LibraryRepository(
         val existingByFingerprint = existingLibrary.associateBy(::mediaFingerprint).toMutableMap()
         var existingBySha256: MutableMap<String, Long>? = null
         var manifest: MigrationManifest? = null
+        var processedMedia = 0
 
         context.contentResolver.openInputStream(sourceUri)?.use { source ->
             ZipInputStream(BufferedInputStream(source)).use { zip ->
@@ -314,10 +330,31 @@ class LibraryRepository(
                     if (!entry.isDirectory) {
                         if (entry.name == "manifest.json") {
                             manifest = parseMigrationManifest(zip.readBytes().toString(Charsets.UTF_8))
-                            if (manifest?.media.orEmpty().any { !it.sha256.isNullOrBlank() }) {
-                                existingBySha256 = existingLibrary.mapNotNull { item ->
-                                    contentSha256(item.uri)?.let { hash -> hash to item.id }
-                                }.toMap().toMutableMap()
+                            val manifestMedia = manifest?.media.orEmpty()
+                            if (manifestMedia.any { !it.sha256.isNullOrBlank() }) {
+                                val metadataById = dao.getAllMediaMetadata().associateBy { it.mediaId }
+                                val candidateSizes = manifestMedia.map { it.sizeBytes }.filter { it > 0L }.toSet()
+                                existingBySha256 = mutableMapOf()
+                                existingLibrary.forEach { item ->
+                                    if (candidateSizes.isEmpty() || item.sizeBytes in candidateSizes) {
+                                        val metadata = metadataById[item.id]
+                                        val cached = metadata?.sha256?.takeIf { metadata.sizeBytes == item.sizeBytes }
+                                        val hash = cached ?: contentSha256(item.uri)
+                                        if (hash != null) {
+                                            existingBySha256?.set(hash, item.id)
+                                            if (cached == null) {
+                                                persistMediaMetadata(
+                                                    mediaId = item.id,
+                                                    dateTaken = metadata?.dateTaken ?: item.dateTaken,
+                                                    dateAdded = metadata?.dateAdded ?: item.dateAdded,
+                                                    dateModified = metadata?.dateModified ?: item.dateModified,
+                                                    sizeBytes = item.sizeBytes,
+                                                    sha256 = hash,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         } else {
                             val currentManifest = manifest
@@ -338,6 +375,8 @@ class LibraryRepository(
                                     dateTaken = mediaEntry.dateTaken,
                                     dateAdded = mediaEntry.dateAdded,
                                     dateModified = mediaEntry.dateModified,
+                                    sizeBytes = mediaEntry.sizeBytes,
+                                    sha256 = mediaEntry.sha256,
                                 )
                                 appendTagsToMediaIds(
                                     listOf(existingId),
@@ -363,6 +402,8 @@ class LibraryRepository(
                                 }
                             }
                             importedArchiveIds[entry.name] = resolvedMediaId
+                            processedMedia += 1
+                            onProgress(processedMedia, currentManifest.media.size)
                         }
                     }
                     zip.closeEntry()
@@ -372,8 +413,8 @@ class LibraryRepository(
         } ?: throw IOException("无法读取迁移包")
 
         val parsedManifest = manifest ?: throw IOException("迁移包中没有 manifest.json")
-        parsedManifest.tagGroups.forEach { ensureTagGroupId(it.name, groupIdCache, it.isDefault) }
-        parsedManifest.tags.forEach { ensureTagId(it.name, it.groupName, groupIdCache, tagIdCache) }
+        parsedManifest.tagGroups.sortedBy { it.sortOrder }.forEach { ensureTagGroupId(it.name, groupIdCache, it.isDefault, it.sortOrder) }
+        parsedManifest.tags.sortedBy { it.sortOrder }.forEach { ensureTagId(it.name, it.groupName, groupIdCache, tagIdCache, it.sortOrder) }
         parsedManifest.albumCovers.forEach { cover ->
             importedArchiveIds[cover.archivePath]?.let { mediaId ->
                 dao.upsertAlbumCover(AlbumCoverEntity(albumKey = cover.albumKey, mediaId = mediaId))
@@ -382,20 +423,22 @@ class LibraryRepository(
         refresh()
     }
 
-    suspend fun compressMediaToZip(items: List<MediaItem>, targetUri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun compressMediaToZip(items: List<MediaItem>, targetUri: Uri, onProgress: (Int, Int) -> Unit = { _, _ -> }) = withContext(Dispatchers.IO) {
         if (items.isEmpty()) return@withContext
         context.contentResolver.openOutputStream(targetUri)?.use { output ->
             ZipOutputStream(BufferedOutputStream(output)).use { zip ->
+                zip.setLevel(Deflater.NO_COMPRESSION)
                 zip.putNextEntry(ZipEntry("manifest.json"))
                 zip.write(buildSelectionManifest(items).toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
 
-                items.forEach { item ->
+                items.forEachIndexed { index, item ->
                     zip.putNextEntry(mediaZipEntry(selectedMediaArchivePath(item), item.dateModified))
                     context.contentResolver.openInputStream(item.uri)?.use { input ->
                         input.copyTo(zip)
                     } ?: throw IOException("无法读取 ${item.displayName}")
                     zip.closeEntry()
+                    onProgress(index + 1, items.size)
                 }
             }
         } ?: throw IOException("无法创建压缩包")
@@ -461,6 +504,8 @@ class LibraryRepository(
                 uri = targetUri,
                 dateTaken = mediaEntry.dateTaken,
                 dateModified = mediaEntry.dateModified,
+                sizeBytes = mediaEntry.sizeBytes,
+                sha256 = mediaEntry.sha256,
             )
             val mediaId = ContentUris.parseId(targetUri)
             val tagIds = resolveMigrationTagIds(mediaEntry.tags, groupIdCache, tagIdCache)
@@ -472,6 +517,8 @@ class LibraryRepository(
                 dateTaken = mediaEntry.dateTaken,
                 dateAdded = mediaEntry.dateAdded,
                 dateModified = mediaEntry.dateModified,
+                sizeBytes = mediaEntry.sizeBytes,
+                sha256 = mediaEntry.sha256,
             )
             return mediaId
         } catch (error: Throwable) {
@@ -485,19 +532,24 @@ class LibraryRepository(
         groupName: String,
         groupIdCache: MutableMap<String, Long>,
         tagIdCache: MutableMap<String, Long>,
+        requestedSortOrder: Int? = null,
     ): Long {
-        tagIdCache[name]?.let { return it }
+        tagIdCache[name]?.let { existingId ->
+            requestedSortOrder?.let { dao.updateTagSortOrder(existingId, it) }
+            return existingId
+        }
         val groupId = ensureTagGroupId(groupName, groupIdCache)
-        val inserted = dao.insertTag(TagEntity(name = name, groupId = groupId))
+        val inserted = dao.insertTag(TagEntity(name = name, groupId = groupId, sortOrder = requestedSortOrder ?: dao.nextTagSortOrder(groupId)))
         val resolvedId = if (inserted != -1L) {
             inserted
         } else {
             val existingId = dao.findTagIdByName(name) ?: throw IOException("无法找到标签：$name")
             if (dao.getTag(existingId)?.groupId != groupId) {
-                dao.moveTagToGroup(existingId, groupId)
+                dao.moveTagToGroup(existingId, groupId, requestedSortOrder ?: dao.nextTagSortOrder(groupId))
             }
             existingId
         }
+        requestedSortOrder?.let { dao.updateTagSortOrder(resolvedId, it) }
         tagIdCache[name] = resolvedId
         return resolvedId
     }
@@ -506,14 +558,19 @@ class LibraryRepository(
         name: String,
         cache: MutableMap<String, Long>,
         isDefault: Boolean = false,
+        requestedSortOrder: Int? = null,
     ): Long {
-        cache[name]?.let { return it }
-        val inserted = dao.insertTagGroup(TagGroupEntity(name = name, isDefault = isDefault))
+        cache[name]?.let { existingId ->
+            requestedSortOrder?.let { dao.updateTagGroupSortOrder(existingId, it) }
+            return existingId
+        }
+        val inserted = dao.insertTagGroup(TagGroupEntity(name = name, isDefault = isDefault, sortOrder = requestedSortOrder ?: if (isDefault) 0 else dao.nextTagGroupSortOrder()))
         val resolvedId = if (inserted != -1L) {
             inserted
         } else {
             dao.findTagGroupIdByName(name) ?: throw IOException("无法找到标签组：$name")
         }
+        requestedSortOrder?.let { dao.updateTagGroupSortOrder(resolvedId, it) }
         cache[name] = resolvedId
         return resolvedId
     }
@@ -548,15 +605,35 @@ class LibraryRepository(
     }
 
     private suspend fun readCurrentLibraryState(): LibraryExportState {
-        val metadataById = dao.getAllMediaMetadata().associateBy { it.mediaId }
-        val media = scanLibraryMedia().map { item ->
-            metadataById[item.id]?.let { metadata ->
-                item.copy(
-                    dateTaken = metadata.dateTaken,
-                    dateAdded = metadata.dateAdded,
-                    dateModified = metadata.dateModified,
-                )
-            } ?: item
+        val metadataById = dao.getAllMediaMetadata().associateBy { it.mediaId }.toMutableMap()
+        val mediaSha256 = mutableMapOf<Long, String>()
+        val media = buildList {
+            scanLibraryMedia().forEach { scanned ->
+                val metadata = metadataById[scanned.id]
+                val resolved = metadata?.let {
+                    scanned.copy(
+                        dateTaken = it.dateTaken,
+                        dateAdded = it.dateAdded,
+                        dateModified = it.dateModified,
+                    )
+                } ?: scanned
+                val cachedHash = metadata?.sha256?.takeIf { metadata.sizeBytes == scanned.sizeBytes }
+                val hash = cachedHash ?: contentSha256(scanned.uri)
+                if (hash != null) {
+                    mediaSha256[scanned.id] = hash
+                    if (cachedHash == null) {
+                        persistMediaMetadata(
+                            mediaId = scanned.id,
+                            dateTaken = resolved.dateTaken,
+                            dateAdded = resolved.dateAdded,
+                            dateModified = resolved.dateModified,
+                            sizeBytes = scanned.sizeBytes,
+                            sha256 = hash,
+                        )
+                    }
+                }
+                add(resolved)
+            }
         }.sortedByDescending { it.sortTimestamp }
         val groups = ensureDefaultGroup(dao.getAllTagGroups())
         val tags = dao.getAllTags()
@@ -577,9 +654,9 @@ class LibraryRepository(
             tags = tags,
             mediaTags = mediaTagEntries,
             albumCovers = albumCovers,
+            mediaSha256 = mediaSha256,
         )
     }
-
     private suspend fun currentTagIdsOf(mediaId: Long): Set<Long> {
         return dao.getTagIdsForMedia(mediaId).toSet()
     }
@@ -727,6 +804,8 @@ class LibraryRepository(
         uri: Uri,
         dateTaken: Long,
         dateModified: Long,
+        sizeBytes: Long = 0L,
+        sha256: String? = null,
     ) {
         setFileLastModified(uri, dateModified)
         if (dateTaken > 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -751,6 +830,8 @@ class LibraryRepository(
         dateTaken: Long,
         dateAdded: Long,
         dateModified: Long,
+        sizeBytes: Long = 0L,
+        sha256: String? = null,
     ) {
         dao.upsertMediaMetadata(
             MediaMetadataEntity(
@@ -758,6 +839,8 @@ class LibraryRepository(
                 dateTaken = dateTaken,
                 dateAdded = dateAdded,
                 dateModified = dateModified,
+                sizeBytes = sizeBytes,
+                sha256 = sha256,
             ),
         )
     }
@@ -942,7 +1025,8 @@ class LibraryRepository(
             tagGroupArray.put(
                 JSONObject()
                     .put("name", group.name)
-                    .put("isDefault", group.isDefault),
+                    .put("isDefault", group.isDefault)
+                    .put("sortOrder", group.sortOrder),
             )
         }
 
@@ -952,7 +1036,8 @@ class LibraryRepository(
             tagArray.put(
                 JSONObject()
                     .put("name", tag.name)
-                    .put("groupName", groupNameById[tag.groupId] ?: defaultTagGroupName),
+                    .put("groupName", groupNameById[tag.groupId] ?: defaultTagGroupName)
+                    .put("sortOrder", tag.sortOrder),
             )
         }
 
@@ -970,7 +1055,7 @@ class LibraryRepository(
                     .put("width", item.width)
                     .put("height", item.height)
                     .put("sizeBytes", item.sizeBytes)
-                    .put("sha256", contentSha256(item.uri))
+                    .put("sha256", state.mediaSha256[item.id])
                     .put(
                         "tags",
                         JSONArray(
@@ -997,7 +1082,7 @@ class LibraryRepository(
 
         return JSONObject()
             .put("format", "classify-gallery-migration")
-            .put("version", 5)
+            .put("version", 6)
             .put("exportedAt", System.currentTimeMillis())
             .put("tagGroups", tagGroupArray)
             .put("tags", tagArray)
@@ -1039,12 +1124,13 @@ class LibraryRepository(
                         MigrationTagGroupEntry(
                             name = item.getString("name"),
                             isDefault = item.optBoolean("isDefault", false),
+                            sortOrder = item.optInt("sortOrder", index),
                         ),
                     )
                 }
             }
         }.orEmpty().ifEmpty {
-            listOf(MigrationTagGroupEntry(name = defaultTagGroupName, isDefault = true))
+            listOf(MigrationTagGroupEntry(name = defaultTagGroupName, isDefault = true, sortOrder = 0))
         }
 
         val tags = parseMigrationTags(json.optJSONArray("tags"))
@@ -1101,10 +1187,11 @@ class LibraryRepository(
                         MigrationTagEntry(
                             name = raw.getString("name"),
                             groupName = raw.optString("groupName").ifBlank { defaultTagGroupName },
+                            sortOrder = raw.optInt("sortOrder", index),
                         ),
                     )
 
-                    is String -> add(MigrationTagEntry(name = raw, groupName = defaultTagGroupName))
+                    is String -> add(MigrationTagEntry(name = raw, groupName = defaultTagGroupName, sortOrder = index))
                 }
             }
         }
@@ -1119,10 +1206,11 @@ class LibraryRepository(
                         MigrationTagEntry(
                             name = raw.getString("name"),
                             groupName = raw.optString("groupName").ifBlank { defaultTagGroupName },
+                            sortOrder = raw.optInt("sortOrder", index),
                         ),
                     )
 
-                    is String -> add(MigrationTagEntry(name = raw, groupName = defaultTagGroupName))
+                    is String -> add(MigrationTagEntry(name = raw, groupName = defaultTagGroupName, sortOrder = index))
                 }
             }
         }
@@ -1224,6 +1312,7 @@ private data class SourceMediaMetadata(
 private data class ExportTag(
     val name: String,
     val groupName: String,
+    val sortOrder: Int = 0,
 )
 
 private data class LibraryExportState(
@@ -1232,6 +1321,7 @@ private data class LibraryExportState(
     val tags: List<TagEntity>,
     val mediaTags: Map<Long, Set<ExportTag>>,
     val albumCovers: Map<String, Long>,
+    val mediaSha256: Map<Long, String>,
 )
 
 private data class MigrationManifest(
@@ -1244,11 +1334,13 @@ private data class MigrationManifest(
 private data class MigrationTagGroupEntry(
     val name: String,
     val isDefault: Boolean,
+    val sortOrder: Int,
 )
 
 private data class MigrationTagEntry(
     val name: String,
     val groupName: String,
+    val sortOrder: Int = 0,
 )
 
 private data class MigrationMediaEntry(

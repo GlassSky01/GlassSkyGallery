@@ -9,10 +9,10 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface LibraryDao {
-    @Query("SELECT * FROM tag_groups ORDER BY isDefault DESC, name COLLATE NOCASE ASC")
+    @Query("SELECT * FROM tag_groups ORDER BY sortOrder ASC, id ASC")
     fun observeTagGroups(): Flow<List<TagGroupEntity>>
 
-    @Query("SELECT * FROM tags ORDER BY name COLLATE NOCASE ASC")
+    @Query("SELECT * FROM tags ORDER BY groupId ASC, sortOrder ASC, id ASC")
     fun observeTags(): Flow<List<TagEntity>>
 
     @Query("SELECT * FROM media_tags")
@@ -24,10 +24,10 @@ interface LibraryDao {
     @Query("SELECT * FROM media_metadata")
     fun observeMediaMetadata(): Flow<List<MediaMetadataEntity>>
 
-    @Query("SELECT * FROM tag_groups ORDER BY isDefault DESC, name COLLATE NOCASE ASC")
+    @Query("SELECT * FROM tag_groups ORDER BY sortOrder ASC, id ASC")
     suspend fun getAllTagGroups(): List<TagGroupEntity>
 
-    @Query("SELECT * FROM tags ORDER BY name COLLATE NOCASE ASC")
+    @Query("SELECT * FROM tags ORDER BY groupId ASC, sortOrder ASC, id ASC")
     suspend fun getAllTags(): List<TagEntity>
 
     @Query("SELECT * FROM media_tags")
@@ -48,7 +48,7 @@ interface LibraryDao {
     @Query("SELECT * FROM tags WHERE id = :tagId LIMIT 1")
     suspend fun getTag(tagId: Long): TagEntity?
 
-    @Query("SELECT * FROM tags WHERE groupId = :groupId ORDER BY name COLLATE NOCASE ASC")
+    @Query("SELECT * FROM tags WHERE groupId = :groupId ORDER BY sortOrder ASC, id ASC")
     suspend fun getTagsByGroupId(groupId: Long): List<TagEntity>
 
     @Query("SELECT tagId FROM media_tags WHERE mediaId = :mediaId")
@@ -59,6 +59,12 @@ interface LibraryDao {
 
     @Query("SELECT id FROM tag_groups WHERE name = :name LIMIT 1")
     suspend fun findTagGroupIdByName(name: String): Long?
+
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) + 1 FROM tag_groups")
+    suspend fun nextTagGroupSortOrder(): Int
+
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) + 1 FROM tags WHERE groupId = :groupId")
+    suspend fun nextTagSortOrder(groupId: Long): Int
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertTagGroup(group: TagGroupEntity): Long
@@ -81,8 +87,14 @@ interface LibraryDao {
     @Query("UPDATE tags SET name = :name WHERE id = :tagId")
     suspend fun renameTag(tagId: Long, name: String)
 
-    @Query("UPDATE tags SET groupId = :groupId WHERE id = :tagId")
-    suspend fun moveTagToGroup(tagId: Long, groupId: Long)
+    @Query("UPDATE tags SET groupId = :groupId, sortOrder = :sortOrder WHERE id = :tagId")
+    suspend fun moveTagToGroup(tagId: Long, groupId: Long, sortOrder: Int)
+
+    @Query("UPDATE tag_groups SET sortOrder = :sortOrder WHERE id = :groupId")
+    suspend fun updateTagGroupSortOrder(groupId: Long, sortOrder: Int)
+
+    @Query("UPDATE tags SET sortOrder = :sortOrder WHERE id = :tagId")
+    suspend fun updateTagSortOrder(tagId: Long, sortOrder: Int)
 
     @Query("DELETE FROM media_tags WHERE mediaId = :mediaId")
     suspend fun deleteMediaTagsForMedia(mediaId: Long)
@@ -147,6 +159,17 @@ interface LibraryDao {
     suspend fun deleteTag(tagId: Long) {
         deleteMediaTagsForTag(tagId)
         deleteTagById(tagId)
+    }
+
+    @Transaction
+    suspend fun reorderTagGroups(groupIds: List<Long>) {
+        groupIds.forEachIndexed { index, groupId -> updateTagGroupSortOrder(groupId, index) }
+    }
+
+    @Transaction
+    suspend fun moveAndReorderTag(tagId: Long, targetGroupId: Long, orderedTagIds: List<Long>) {
+        moveTagToGroup(tagId, targetGroupId, orderedTagIds.indexOf(tagId).coerceAtLeast(0))
+        orderedTagIds.forEachIndexed { index, id -> updateTagSortOrder(id, index) }
     }
 
     @Transaction

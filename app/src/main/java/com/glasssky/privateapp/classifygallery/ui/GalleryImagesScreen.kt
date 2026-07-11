@@ -15,6 +15,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -44,6 +46,9 @@ fun EnhancedImagesScreen(
     onUpdateColumns: (Int) -> Unit,
     onCreateTag: (String, Long, (Result<Long>) -> Unit) -> Unit,
     onCreateTagGroup: (String, (Result<Long>) -> Unit) -> Unit,
+    listState: LazyListState,
+    initialPositionApplied: Boolean,
+    onInitialPositionApplied: () -> Unit,
 ) {
     if (snapshot.deviceMedia.isEmpty()) {
         EmptyState(
@@ -87,13 +92,23 @@ fun EnhancedImagesScreen(
     val selectedItems = remember(gridItems, selectedIds) {
         gridItems.filter { it.id in selectedIds }
     }
-    val listState = remember(listEntries.size) {
-        LazyListState(
-            firstVisibleItemIndex = listEntries.lastIndex.coerceAtLeast(0),
-        )
-    }
+
     val scrollScope = rememberCoroutineScope()
     val gapPx = with(LocalDensity.current) { 1.dp.toPx() }
+
+    LaunchedEffect(listEntries.size, initialPositionApplied) {
+        if (!initialPositionApplied && listEntries.isNotEmpty()) {
+            listState.scrollToItem(listEntries.lastIndex)
+            onInitialPositionApplied()
+        }
+    }
+
+    LaunchedEffect(listEntries.size, initialPositionApplied) {
+        if (!initialPositionApplied && listEntries.isNotEmpty()) {
+            listState.scrollToItem(listEntries.lastIndex)
+            onInitialPositionApplied()
+        }
+    }
 
     BackHandler(enabled = selectionMode) {
         onSelectionModeChange(false)

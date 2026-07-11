@@ -54,6 +54,9 @@ data class GalleryUiState(
     val allTags: Set<Long> = emptySet(),
     val sortMode: SortMode = SortMode.NewestFirst,
     val isBusy: Boolean = false,
+    val busyTitle: String = "",
+    val busyCompleted: Int = 0,
+    val busyTotal: Int = 0,
     val message: String? = null,
 )
 
@@ -186,8 +189,8 @@ class GalleryViewModel(
 
     fun importMedia(items: List<MediaItem>, tagIds: Set<Long>) {
         if (items.isEmpty()) return
-        repositoryTask(successText = "已完成导入与分类") {
-            repository.importIntoLibrary(items, tagIds)
+        progressRepositoryTask(title = "正在导入图片", successText = "已完成导入与分类") { onProgress ->
+            repository.importIntoLibrary(items, tagIds, onProgress = onProgress)
         }
     }
 
@@ -207,8 +210,8 @@ class GalleryViewModel(
 
     fun compressMedia(items: List<MediaItem>, uri: Uri?) {
         if (uri == null || items.isEmpty()) return
-        repositoryTask(successText = "压缩包已生成") {
-            repository.compressMediaToZip(items, uri)
+        progressRepositoryTask(title = "正在导出图片", successText = "压缩包已生成") { onProgress ->
+            repository.compressMediaToZip(items, uri, onProgress)
         }
     }
 
@@ -259,6 +262,18 @@ class GalleryViewModel(
     fun moveTagToGroup(tagId: Long, groupId: Long) {
         repositoryTask(successText = "标签组已更新") {
             repository.moveTagToGroup(tagId, groupId)
+        }
+    }
+
+    fun reorderTagGroups(groupIds: List<Long>) {
+        repositoryTask(successText = "标签组顺序已更新") {
+            repository.reorderTagGroups(groupIds)
+        }
+    }
+
+    fun moveAndReorderTag(tagId: Long, targetGroupId: Long, orderedTagIds: List<Long>) {
+        repositoryTask(successText = "标签顺序已更新") {
+            repository.moveAndReorderTag(tagId, targetGroupId, orderedTagIds)
         }
     }
 
@@ -320,15 +335,37 @@ class GalleryViewModel(
         _uiState.update { it.copy(message = null) }
     }
 
+    private fun progressRepositoryTask(
+        title: String,
+        successText: String,
+        block: suspend ((Int, Int) -> Unit) -> Unit,
+    ) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isBusy = true, busyTitle = title, busyCompleted = 0, busyTotal = 0)
+            }
+            val onProgress: (Int, Int) -> Unit = { completed, total ->
+                _uiState.update {
+                    it.copy(busyCompleted = completed.coerceAtLeast(0), busyTotal = total.coerceAtLeast(0))
+                }
+            }
+            runCatching { block(onProgress) }
+                .onSuccess { _uiState.update { it.copy(message = successText) } }
+                .onFailure { error ->
+                    _uiState.update { it.copy(message = error.message ?: "操作失败") }
+                }
+            _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
+        }
+    }
     private fun repositoryTask(successText: String, block: suspend () -> Unit) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+            _uiState.update { it.copy(isBusy = true, busyTitle = "正在处理", busyCompleted = 0, busyTotal = 0) }
             runCatching { block() }
                 .onSuccess { _uiState.update { it.copy(message = successText) } }
                 .onFailure { error ->
                     _uiState.update { it.copy(message = error.message ?: "操作失败") }
                 }
-            _uiState.update { it.copy(isBusy = false) }
+            _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
         }
     }
 }

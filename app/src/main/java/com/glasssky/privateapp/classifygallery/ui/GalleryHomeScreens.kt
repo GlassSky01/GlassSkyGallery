@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +72,12 @@ fun HomeScreen(
     onDeleteTag: (Long) -> Unit,
     onRenameGroup: (Long, String) -> Unit,
     onDeleteGroup: (Long) -> Unit,
+    imagesListState: LazyListState,
+    albumsGridState: LazyGridState,
+    imagesInitialPositionApplied: Boolean,
+    onImagesInitialPositionApplied: () -> Unit,
+    onReorderGroups: (List<Long>) -> Unit,
+    onMoveAndReorderTag: (Long, Long, List<Long>) -> Unit,
 ) {
     var imageSelectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedImageIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
@@ -138,12 +146,16 @@ fun HomeScreen(
                 onUpdateColumns = onUpdateColumns,
                 onCreateTag = onCreateTag,
                 onCreateTagGroup = onCreateTagGroup,
+                listState = imagesListState,
+                initialPositionApplied = imagesInitialPositionApplied,
+                onInitialPositionApplied = onImagesInitialPositionApplied,
             )
 
             BottomTab.Albums -> AlbumsScreen(
                 modifier = contentModifier,
                 snapshot = uiState.snapshot,
                 onOpenAlbum = onOpenAlbum,
+                gridState = albumsGridState,
             )
 
             BottomTab.Categories -> CategoriesScreen(
@@ -165,6 +177,8 @@ fun HomeScreen(
                 onDeleteTag = onDeleteTag,
                 onRenameGroup = onRenameGroup,
                 onDeleteGroup = onDeleteGroup,
+                onReorderGroups = onReorderGroups,
+                onMoveAndReorderTag = onMoveAndReorderTag,
             )
         }
     }
@@ -245,6 +259,7 @@ fun AlbumsScreen(
     modifier: Modifier,
     snapshot: LibrarySnapshot,
     onOpenAlbum: (AlbumSummary) -> Unit,
+    gridState: LazyGridState,
 ) {
     val albums = snapshot.albums()
     if (albums.isEmpty()) {
@@ -260,6 +275,7 @@ fun AlbumsScreen(
 
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
+        state = gridState,
         modifier = modifier,
         contentPadding = PaddingValues(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -296,6 +312,8 @@ fun CategoriesScreen(
     onDeleteTag: (Long) -> Unit,
     onRenameGroup: (Long, String) -> Unit,
     onDeleteGroup: (Long) -> Unit,
+    onReorderGroups: (List<Long>) -> Unit,
+    onMoveAndReorderTag: (Long, Long, List<Long>) -> Unit,
 ) {
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var anyDialog by rememberSaveable { mutableStateOf(false) }
@@ -391,11 +409,14 @@ fun CategoriesScreen(
             snapshot = snapshot,
             onDismiss = { managementDialog = false },
             onCreateTagGroup = onCreateTagGroup,
+            onCreateTag = onCreateTag,
             onRenameTag = onRenameTag,
             onMoveTag = onMoveTag,
             onDeleteTag = onDeleteTag,
             onRenameGroup = onRenameGroup,
             onDeleteGroup = onDeleteGroup,
+            onReorderGroups = onReorderGroups,
+            onMoveAndReorderTag = onMoveAndReorderTag,
         )
     }
 }

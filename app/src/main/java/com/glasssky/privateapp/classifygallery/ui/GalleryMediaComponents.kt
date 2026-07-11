@@ -6,6 +6,12 @@
 
 package com.glasssky.privateapp.classifygallery.ui
 
+import android.media.MediaMetadataRetriever
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
@@ -63,6 +70,48 @@ import com.glasssky.privateapp.classifygallery.data.model.CategorySummary
 import com.glasssky.privateapp.classifygallery.data.model.MediaItem
 import com.glasssky.privateapp.classifygallery.data.model.MediaKind
 import kotlinx.coroutines.flow.collectLatest
+
+@Composable
+fun MediaThumbnail(
+    item: MediaItem,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+) {
+    if (item.kind != MediaKind.Video) {
+        AsyncImage(
+            model = item.uri,
+            contentDescription = contentDescription,
+            modifier = modifier,
+            contentScale = contentScale,
+        )
+        return
+    }
+
+    val context = LocalContext.current
+    val frame by produceState<android.graphics.Bitmap?>(initialValue = null, item.uri) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                MediaMetadataRetriever().use { retriever ->
+                    retriever.setDataSource(context, item.uri)
+                    retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
+            }.getOrNull()
+        }
+    }
+    if (frame != null) {
+        Image(
+            bitmap = frame!!.asImageBitmap(),
+            contentDescription = contentDescription,
+            modifier = modifier,
+            contentScale = contentScale,
+        )
+    } else {
+        Box(modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = contentDescription)
+        }
+    }
+}
 
 @Composable
 fun Filmstrip(

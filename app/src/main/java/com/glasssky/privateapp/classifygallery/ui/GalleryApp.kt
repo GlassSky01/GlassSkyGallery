@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
@@ -12,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -25,6 +28,9 @@ fun GalleryApp(viewModel: GalleryViewModel) {
     val detailInfo by viewModel.detailInfo.collectAsState()
     var hasPermission by remember { mutableStateOf(hasMediaPermissions(context)) }
     var pendingCompressedItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    val imagesListState = rememberLazyListState()
+    val albumsGridState = rememberLazyGridState()
+    var imagesInitialPositionApplied by rememberSaveable { mutableStateOf(false) }
 
     val importMigrationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -96,6 +102,12 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onDeleteTag = viewModel::deleteTag,
                     onRenameGroup = viewModel::renameTagGroup,
                     onDeleteGroup = viewModel::deleteTagGroup,
+                    imagesListState = imagesListState,
+                    albumsGridState = albumsGridState,
+                    imagesInitialPositionApplied = imagesInitialPositionApplied,
+                    onImagesInitialPositionApplied = { imagesInitialPositionApplied = true },
+                    onReorderGroups = viewModel::reorderTagGroups,
+                    onMoveAndReorderTag = viewModel::moveAndReorderTag,
                 )
 
                 is Route.Album -> AlbumScreen(
@@ -149,7 +161,11 @@ fun GalleryApp(viewModel: GalleryViewModel) {
         }
 
         if (uiState.isBusy) {
-            BusyOverlay()
+            BusyOverlay(
+                title = uiState.busyTitle,
+                completed = uiState.busyCompleted,
+                total = uiState.busyTotal,
+            )
         }
 
         uiState.message?.let { message ->

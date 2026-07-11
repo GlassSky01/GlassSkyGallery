@@ -132,8 +132,15 @@ fun MediaDetailScreen(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (item.kind == MediaKind.Video) {
+                        if (item.kind == MediaKind.Video && page == currentPage) {
                             VideoPane(item = item)
+                        } else if (item.kind == MediaKind.Video) {
+                            MediaThumbnail(
+                                item = item,
+                                contentDescription = item.displayName,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         } else {
                             AsyncImage(
                                 model = item.uri,

@@ -13,6 +13,7 @@ data class TagGroupEntity(
     val name: String,
     val isDefault: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
+    val sortOrder: Int = 0,
 )
 
 @Entity(
@@ -27,6 +28,7 @@ data class TagEntity(
     val name: String,
     val groupId: Long,
     val createdAt: Long = System.currentTimeMillis(),
+    val sortOrder: Int = 0,
 )
 
 @Entity(tableName = "media_tags", primaryKeys = ["mediaId", "tagId"])
@@ -47,4 +49,6 @@ data class MediaMetadataEntity(
     val dateTaken: Long,
     val dateAdded: Long,
     val dateModified: Long,
+    val sizeBytes: Long = 0L,
+    val sha256: String? = null,
 )

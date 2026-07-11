@@ -23,8 +23,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +34,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
@@ -45,6 +46,7 @@ fun GridPositionScrollbar(
     if (itemCount <= 0) return
 
     val scrollScope = rememberCoroutineScope()
+    var scrollJob by remember { mutableStateOf<Job?>(null) }
     var dragging by remember { mutableStateOf(false) }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -93,7 +95,8 @@ fun GridPositionScrollbar(
                                 if (deltaY != 0f && maxOffsetPx > 0f) {
                                     val scrollableDistance = estimatedScrollableDistance(listState, itemCount)
                                     if (scrollableDistance > 0f) {
-                                        scrollScope.launch {
+                                        scrollJob?.cancel()
+                                        scrollJob = scrollScope.launch {
                                             listState.scrollBy(deltaY / maxOffsetPx * scrollableDistance)
                                         }
                                     }

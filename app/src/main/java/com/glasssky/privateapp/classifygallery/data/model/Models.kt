@@ -78,7 +78,7 @@ data class LibrarySnapshot(
     fun tagsOf(mediaId: Long): List<TagEntity> {
         return mediaTags[mediaId].orEmpty()
             .mapNotNull(tagsById::get)
-            .sortedWith(compareByChinese(TagEntity::name))
+            .sortedWith(compareBy<TagEntity> { it.sortOrder }.thenBy { it.id })
     }
 
     fun tagUsageCount(tagId: Long): Int = mediaTags.values.count { it.contains(tagId) }
@@ -87,16 +87,13 @@ data class LibrarySnapshot(
 
     fun groupedTags(): List<TagGroupSection> {
         return tagGroups
-            .sortedWith(
-                compareByDescending<TagGroupEntity> { it.isDefault }
-                    .then(compareByChinese(TagGroupEntity::name)),
-            )
+            .sortedWith(compareBy<TagGroupEntity> { it.sortOrder }.thenBy { it.id })
             .map { group ->
             TagGroupSection(
                 group = group,
                 tags = tags
                     .filter { it.groupId == group.id }
-                    .sortedWith(compareByChinese(TagEntity::name)),
+                    .sortedWith(compareBy<TagEntity> { it.sortOrder }.thenBy { it.id }),
             )
         }
     }
