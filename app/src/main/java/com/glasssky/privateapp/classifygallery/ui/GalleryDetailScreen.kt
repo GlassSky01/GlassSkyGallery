@@ -6,6 +6,9 @@
 
 package com.glasssky.privateapp.classifygallery.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +48,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -55,6 +60,8 @@ import coil.size.Size
 import com.glasssky.privateapp.classifygallery.data.model.LibrarySnapshot
 import com.glasssky.privateapp.classifygallery.data.model.MediaItem
 import com.glasssky.privateapp.classifygallery.data.model.MediaKind
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
@@ -142,6 +149,10 @@ fun MediaDetailScreen(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
                     userScrollEnabled = pagerScrollEnabled,
+                    flingBehavior = PagerDefaults.flingBehavior(
+                        state = pagerState,
+                        snapPositionalThreshold = 0.25f,
+                    ),
                 ) { page ->
                     val item = detailItems.getOrNull(page) ?: return@HorizontalPager
                     Box(
@@ -169,6 +180,7 @@ fun MediaDetailScreen(
                         } else {
                             ZoomableDetailImage(
                                 item = item,
+                                resetKey = currentPage,
                                 onClick = { showChrome = !showChrome },
                                 onPagerScrollEnabledChange = { enabled ->
                                     if (page == currentPage) pagerScrollEnabled = enabled
@@ -297,6 +309,7 @@ fun MediaDetailScreen(
 @Composable
 private fun ZoomableDetailImage(
     item: MediaItem,
+    resetKey: Int,
     onClick: () -> Unit,
     onPagerScrollEnabledChange: (Boolean) -> Unit,
 ) {
@@ -305,6 +318,11 @@ private fun ZoomableDetailImage(
     val clickInteractionSource = remember(item.id) { MutableInteractionSource() }
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(resetKey) {
+        scale = 1f
+        offset = Offset.Zero
+        onPagerScrollEnabledChange(true)
+    }
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -355,54 +373,89 @@ private fun ZoomableDetailImage(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(item.id, fittedWidthPx, fittedHeightPx) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        do {
-                            val event = awaitPointerEvent()
-                            val pressedPointers = event.changes.count { it.pressed }
-                            val zoomChange = event.calculateZoom()
-                            val panChange = event.calculatePan()
-                            val handlesGesture = scale > 1f || pressedPointers > 1 || zoomChange != 1f
-                            if (handlesGesture) {
-                                val previousScale = scale
-                                val newScale = (previousScale * zoomChange).coerceIn(1f, 5f)
-                                val maxX = fittedWidthPx * (newScale - 1f) / 2f
-                                val maxY = fittedHeightPx * (newScale - 1f) / 2f
-                                val atLeftBoundary = offset.x >= maxX - 1f
-                                val atRightBoundary = offset.x <= -maxX + 1f
-                                val pagingOutward = pressedPointers == 1 &&
-                                    kotlin.math.abs(panChange.x) > kotlin.math.abs(panChange.y) &&
-                                    ((atLeftBoundary && panChange.x > 0f) ||
-                                        (atRightBoundary && panChange.x < 0f))
-                                if (!pagingOutward) {
-                                    if (newScale == 1f) {
-                                        offset = Offset.Zero
+                    coroutineScope {
+                        val animationScope = this
+                        var flingJob: Job? = null
+                        awaitEachGesture {
+                            flingJob?.cancel()
+                            val velocityTracker = VelocityTracker()
+                            var handledSinglePointerPan = false
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedChanges = event.changes.filter { it.pressed }
+                                val pressedPointers = pressedChanges.size
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val handlesGesture = scale > 1f || pressedPointers > 1 || zoomChange != 1f
+                                if (handlesGesture) {
+                                    val previousScale = scale
+                                    val newScale = (previousScale * zoomChange).coerceIn(1f, 5f)
+                                    val maxX = fittedWidthPx * (newScale - 1f) / 2f
+                                    val maxY = fittedHeightPx * (newScale - 1f) / 2f
+                                    val atLeftBoundary = offset.x >= maxX - 1f
+                                    val atRightBoundary = offset.x <= -maxX + 1f
+                                    val pagingOutward = pressedPointers == 1 &&
+                                        kotlin.math.abs(panChange.x) > kotlin.math.abs(panChange.y) &&
+                                        ((atLeftBoundary && panChange.x > 0f) ||
+                                            (atRightBoundary && panChange.x < 0f))
+                                    if (pagingOutward) {
+                                        onPagerScrollEnabledChange(true)
                                     } else {
-                                        val appliedZoom = newScale / previousScale
-                                        val centroid = event.changes
-                                            .filter { it.pressed }
-                                            .map { it.position }
-                                            .reduceOrNull { total, position -> total + position }
-                                            ?.let { it / pressedPointers.coerceAtLeast(1).toFloat() }
-                                            ?: Offset(size.width / 2f, size.height / 2f)
-                                        val centroidFromCenter = centroid -
-                                            Offset(size.width / 2f, size.height / 2f)
-                                        val anchoredOffset = offset +
-                                            (centroidFromCenter - offset) * (1f - appliedZoom) +
-                                            panChange
-                                        offset = Offset(
-                                            x = anchoredOffset.x.coerceIn(-maxX, maxX),
-                                            y = anchoredOffset.y.coerceIn(-maxY, maxY),
-                                        )
+                                        if (newScale == 1f) {
+                                            offset = Offset.Zero
+                                        } else {
+                                            val appliedZoom = newScale / previousScale
+                                            val centroid = pressedChanges
+                                                .map { it.position }
+                                                .reduceOrNull { total, position -> total + position }
+                                                ?.let { it / pressedPointers.coerceAtLeast(1).toFloat() }
+                                                ?: Offset(size.width / 2f, size.height / 2f)
+                                            val centroidFromCenter = centroid -
+                                                Offset(size.width / 2f, size.height / 2f)
+                                            val anchoredOffset = offset +
+                                                (centroidFromCenter - offset) * (1f - appliedZoom) +
+                                                panChange
+                                            offset = Offset(
+                                                x = anchoredOffset.x.coerceIn(-maxX, maxX),
+                                                y = anchoredOffset.y.coerceIn(-maxY, maxY),
+                                            )
+                                        }
+                                        scale = newScale
+                                        event.changes.forEach { change -> change.consume() }
+                                        if (pressedPointers == 1 && zoomChange == 1f) {
+                                            pressedChanges.firstOrNull()?.let { change ->
+                                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                                handledSinglePointerPan = true
+                                            }
+                                        }
+                                        val onHorizontalBoundary = newScale == 1f ||
+                                            offset.x >= maxX - 1f || offset.x <= -maxX + 1f
+                                        onPagerScrollEnabledChange(onHorizontalBoundary)
                                     }
-                                    scale = newScale
-                                    event.changes.forEach { change -> change.consume() }
-                                    val onHorizontalBoundary = newScale == 1f ||
-                                        offset.x >= maxX - 1f || offset.x <= -maxX + 1f
-                                    onPagerScrollEnabledChange(onHorizontalBoundary)
+                                }
+                            } while (event.changes.any { it.pressed })
+
+                            if (handledSinglePointerPan && scale > 1f) {
+                                val velocity = velocityTracker.calculateVelocity()
+                                val maxX = fittedWidthPx * (scale - 1f) / 2f
+                                val maxY = fittedHeightPx * (scale - 1f) / 2f
+                                flingJob = animationScope.launch {
+                                    Animatable(offset, Offset.VectorConverter).apply {
+                                        updateBounds(
+                                            lowerBound = Offset(-maxX, -maxY),
+                                            upperBound = Offset(maxX, maxY),
+                                        )
+                                        animateDecay(
+                                            initialVelocity = Offset(velocity.x, velocity.y),
+                                            animationSpec = exponentialDecay(frictionMultiplier = 2.2f),
+                                        ) {
+                                            offset = value
+                                        }
+                                    }
                                 }
                             }
-                        } while (event.changes.any { it.pressed })
+                        }
                     }
                 },
         )
