@@ -458,6 +458,7 @@ fun DetailActionBar(
     currentItem: MediaItem,
     allowImport: Boolean,
     onImport: () -> Unit,
+    onCompress: () -> Unit,
     onTag: () -> Unit,
     onDelete: () -> Unit,
     onSetCover: () -> Unit,
@@ -471,6 +472,13 @@ fun DetailActionBar(
         containerColor = Color.Black.copy(alpha = 0.28f),
         showBorder = false,
     ) {
+        ActionBarButton(
+            icon = Icons.Rounded.Collections,
+            label = "压缩原图",
+            tint = Color.White,
+            modifier = Modifier.weight(1f),
+            onClick = onCompress,
+        )
         ActionBarButton(
             icon = Icons.Rounded.Edit,
             label = "分类",
@@ -543,6 +551,7 @@ fun DetailActionBar(
 fun ReadOnlyDetailActionBar(
     allowImport: Boolean,
     onImport: () -> Unit,
+    onCompress: () -> Unit,
     onInfo: () -> Unit,
 ) {
     BottomActionSurface(
@@ -550,7 +559,13 @@ fun ReadOnlyDetailActionBar(
         containerColor = Color.Black.copy(alpha = 0.28f),
         showBorder = false,
     ) {
-        Spacer(Modifier.weight(1f))
+        ActionBarButton(
+            icon = Icons.Rounded.Collections,
+            label = "压缩原图",
+            tint = Color.White,
+            modifier = Modifier.weight(1f),
+            onClick = onCompress,
+        )
         ActionBarButton(
             icon = Icons.Rounded.MoreVert,
             label = "详细信息",

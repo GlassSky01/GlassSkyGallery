@@ -39,6 +39,7 @@ fun EnhancedImagesScreen(
     snapshot: LibrarySnapshot,
     onOpenDetail: (List<MediaItem>, Int, String) -> Unit,
     onImport: (List<MediaItem>, Set<Long>) -> Unit,
+    onCompress: (List<MediaItem>) -> Unit,
     selectionMode: Boolean,
     selectedIds: Set<Long>,
     onSelectionModeChange: (Boolean) -> Unit,
@@ -211,6 +212,7 @@ fun EnhancedImagesScreen(
             ImportSelectionActionBar(
                 enabled = selectedItems.isNotEmpty(),
                 onImport = { showTagDialog = true },
+                onCompress = { onCompress(selectedItems) },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
@@ -245,4 +247,3 @@ private sealed interface ImagesListEntry {
         override val key: String = items.joinToString("-") { it?.id?.toString().orEmpty() }
     }
 }
-

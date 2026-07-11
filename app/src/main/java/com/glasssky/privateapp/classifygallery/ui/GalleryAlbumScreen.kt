@@ -151,6 +151,7 @@ fun AlbumScreen(
             if (selectionMode && allowImportSelection) {
                 ImportSelectionActionBar(
                     enabled = selectedIds.isNotEmpty(),
+                    onCompress = { onCompressItems(selectedItems) },
                     onImport = { showImportDialog = true },
                 )
             } else if (selectionMode && editable) {

@@ -22,6 +22,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.nio.file.attribute.FileTime
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -293,7 +294,9 @@ class LibraryRepository(
     }
 
     suspend fun exportLibraryPackage(targetUri: Uri, onProgress: (Int, Int) -> Unit = { _, _ -> }) = withContext(Dispatchers.IO) {
+        onProgress(2, 100)
         val state = readCurrentLibraryState()
+        onProgress(35, 100)
         context.contentResolver.openOutputStream(targetUri)?.use { output ->
             ZipOutputStream(BufferedOutputStream(output)).use { zip ->
                 zip.setLevel(Deflater.NO_COMPRESSION)
@@ -302,22 +305,25 @@ class LibraryRepository(
                 zip.closeEntry()
 
                 state.media.forEachIndexed { index, item ->
-                    zip.putNextEntry(mediaZipEntry(migrationArchivePath(item), item.dateModified))
+                    zip.putNextEntry(mediaZipEntry(migrationArchivePath(item), item))
                     context.contentResolver.openInputStream(item.uri)?.use { input ->
                         input.copyTo(zip)
                     } ?: throw IOException("无法读取 ${item.displayName}")
                     zip.closeEntry()
-                    onProgress(index + 1, state.media.size)
+                    onProgress(35 + ((index + 1) * 60 / state.media.size.coerceAtLeast(1)), 100)
                 }
             }
         } ?: throw IOException("无法创建迁移包")
+        onProgress(100, 100)
     }
 
     suspend fun importLibraryPackage(sourceUri: Uri, onProgress: (Int, Int) -> Unit = { _, _ -> }) = withContext(Dispatchers.IO) {
+        onProgress(2, 100)
         val groupIdCache = mutableMapOf<String, Long>()
         val tagIdCache = mutableMapOf<String, Long>()
         val importedArchiveIds = mutableMapOf<String, Long>()
         val existingLibrary = scanLibraryMedia()
+        onProgress(10, 100)
         val existingByFingerprint = existingLibrary.associateBy(::mediaFingerprint).toMutableMap()
         var existingBySha256: MutableMap<String, Long>? = null
         var manifest: MigrationManifest? = null
@@ -331,6 +337,7 @@ class LibraryRepository(
                         if (entry.name == "manifest.json") {
                             manifest = parseMigrationManifest(zip.readBytes().toString(Charsets.UTF_8))
                             val manifestMedia = manifest?.media.orEmpty()
+                            onProgress(15, 100)
                             if (manifestMedia.any { !it.sha256.isNullOrBlank() }) {
                                 val metadataById = dao.getAllMediaMetadata().associateBy { it.mediaId }
                                 val candidateSizes = manifestMedia.map { it.sizeBytes }.filter { it > 0L }.toSet()
@@ -403,7 +410,7 @@ class LibraryRepository(
                             }
                             importedArchiveIds[entry.name] = resolvedMediaId
                             processedMedia += 1
-                            onProgress(processedMedia, currentManifest.media.size)
+                            onProgress(35 + (processedMedia * 60 / currentManifest.media.size.coerceAtLeast(1)), 100)
                         }
                     }
                     zip.closeEntry()
@@ -421,6 +428,7 @@ class LibraryRepository(
             }
         }
         refresh()
+        onProgress(100, 100)
     }
 
     suspend fun compressMediaToZip(items: List<MediaItem>, targetUri: Uri, onProgress: (Int, Int) -> Unit = { _, _ -> }) = withContext(Dispatchers.IO) {
@@ -433,7 +441,7 @@ class LibraryRepository(
                 zip.closeEntry()
 
                 items.forEachIndexed { index, item ->
-                    zip.putNextEntry(mediaZipEntry(selectedMediaArchivePath(item), item.dateModified))
+                    zip.putNextEntry(mediaZipEntry(selectedMediaArchivePath(item), item))
                     context.contentResolver.openInputStream(item.uri)?.use { input ->
                         input.copyTo(zip)
                     } ?: throw IOException("无法读取 ${item.displayName}")
@@ -1221,10 +1229,17 @@ class LibraryRepository(
         return "media/$albumPart/${item.displayName}"
     }
 
-    private fun mediaZipEntry(path: String, dateModified: Long): ZipEntry {
+    private fun mediaZipEntry(path: String, item: MediaItem): ZipEntry {
         return ZipEntry(path).apply {
-            if (dateModified > 0L) {
-                time = dateModified
+            if (item.dateModified > 0L) {
+                time = item.dateModified
+                lastModifiedTime = FileTime.fromMillis(item.dateModified)
+            }
+            if (item.createdTimestamp > 0L) {
+                creationTime = FileTime.fromMillis(item.createdTimestamp)
+            }
+            if (item.savedTimestamp > 0L) {
+                lastAccessTime = FileTime.fromMillis(item.savedTimestamp)
             }
         }
     }

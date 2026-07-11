@@ -196,15 +196,15 @@ class GalleryViewModel(
 
     fun importMigrationPackage(uri: Uri?) {
         if (uri == null) return
-        repositoryTask(successText = "迁移包已导入") {
-            repository.importLibraryPackage(uri)
+        progressRepositoryTask(title = "正在导入迁移包", successText = "迁移包已导入") { onProgress ->
+            repository.importLibraryPackage(uri, onProgress)
         }
     }
 
     fun exportMigrationPackage(uri: Uri?) {
         if (uri == null) return
-        repositoryTask(successText = "迁移包已导出") {
-            repository.exportLibraryPackage(uri)
+        progressRepositoryTask(title = "正在导出迁移包", successText = "迁移包已导出") { onProgress ->
+            repository.exportLibraryPackage(uri, onProgress)
         }
     }
 

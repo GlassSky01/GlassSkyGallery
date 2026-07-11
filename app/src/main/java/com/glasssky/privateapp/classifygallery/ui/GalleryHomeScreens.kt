@@ -57,6 +57,7 @@ fun HomeScreen(
     onOpenSearchResults: (List<MediaItem>, String) -> Unit,
     onOpenDetail: (List<MediaItem>, Int, String) -> Unit,
     onImport: (List<MediaItem>, Set<Long>) -> Unit,
+    onCompress: (List<MediaItem>) -> Unit,
     onImportMigration: () -> Unit,
     onExportMigration: () -> Unit,
     onUpdateColumns: (Int) -> Unit,
@@ -139,6 +140,7 @@ fun HomeScreen(
                 snapshot = uiState.snapshot,
                 onOpenDetail = onOpenDetail,
                 onImport = onImport,
+                onCompress = onCompress,
                 selectionMode = imageSelectionMode,
                 selectedIds = selectedImageIds,
                 onSelectionModeChange = { imageSelectionMode = it },
@@ -420,4 +422,3 @@ fun CategoriesScreen(
         )
     }
 }
-

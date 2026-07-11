@@ -85,6 +85,10 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onOpenSearchResults = viewModel::openSearchResults,
                     onOpenDetail = viewModel::openDetail,
                     onImport = viewModel::importMedia,
+                    onCompress = { items ->
+                        pendingCompressedItems = items
+                        compressSelectionLauncher.launch(defaultZipName("所选原图"))
+                    },
                     onImportMigration = { importMigrationLauncher.launch(arrayOf("application/zip", "*/*")) },
                     onExportMigration = {
                         exportMigrationLauncher.launch(defaultZipName("分类图库迁移"))
@@ -149,6 +153,10 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onBack = viewModel::navigateBack,
                     onSaveTags = viewModel::saveTags,
                     onImport = { item, tagIds -> viewModel.importMedia(listOf(item), tagIds) },
+                    onCompress = { item ->
+                        pendingCompressedItems = listOf(item)
+                        compressSelectionLauncher.launch(defaultZipName("所选原图"))
+                    },
                     onDeleteItem = { item -> viewModel.deleteMedia(listOf(item)) },
                     onRenameItem = viewModel::renameMedia,
                     onCopyItem = { item, albumName -> viewModel.copyMedia(listOf(item), albumName) },

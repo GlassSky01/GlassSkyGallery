@@ -3,7 +3,6 @@ package com.glasssky.privateapp.classifygallery.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun GridPositionScrollbar(
@@ -84,6 +85,7 @@ fun GridPositionScrollbar(
                         if (!insideKnob) return@awaitEachGesture
 
                         dragging = true
+                        var dragKnobOffsetPx = currentKnobOffsetPx
                         var previousY = firstDown.position.y
                         try {
                             while (true) {
@@ -93,12 +95,13 @@ fun GridPositionScrollbar(
                                 val deltaY = change.position.y - previousY
                                 previousY = change.position.y
                                 if (deltaY != 0f && maxOffsetPx > 0f) {
-                                    val scrollableDistance = estimatedScrollableDistance(listState, itemCount)
-                                    if (scrollableDistance > 0f) {
-                                        scrollJob?.cancel()
-                                        scrollJob = scrollScope.launch {
-                                            listState.scrollBy(deltaY / maxOffsetPx * scrollableDistance)
-                                        }
+                                    dragKnobOffsetPx = (dragKnobOffsetPx + deltaY).coerceIn(0f, maxOffsetPx)
+                                    val targetIndex = ((dragKnobOffsetPx / maxOffsetPx) * (itemCount - 1))
+                                        .roundToInt()
+                                        .coerceIn(0, itemCount - 1)
+                                    scrollJob?.cancel()
+                                    scrollJob = scrollScope.launch {
+                                        listState.scrollToItem(targetIndex)
                                     }
                                 }
                                 change.consume()
@@ -121,7 +124,7 @@ fun GridPositionScrollbar(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(iconSize / 2),
+                    verticalArrangement = Arrangement.spacedBy(iconSize / 4),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowUp,
@@ -144,10 +147,18 @@ fun GridPositionScrollbar(
 @Composable
 fun ImportSelectionActionBar(
     enabled: Boolean,
+    onCompress: () -> Unit,
     onImport: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     BottomActionSurface(modifier = modifier) {
+        ActionBarButton(
+            icon = Icons.Rounded.Collections,
+            label = "压缩原图",
+            enabled = enabled,
+            modifier = Modifier.weight(1f),
+            onClick = onCompress,
+        )
         ActionBarButton(
             icon = Icons.Rounded.Image,
             label = "导入",
