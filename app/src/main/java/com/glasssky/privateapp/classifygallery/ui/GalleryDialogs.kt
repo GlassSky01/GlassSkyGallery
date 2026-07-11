@@ -138,18 +138,16 @@ fun TagPickerDialog(
                     )
                 }
                 if (groupedSections.isEmpty()) Text("还没有符合条件的标签。")
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    TextButton(
-                        onClick = { selected = emptySet() },
-                        modifier = Modifier.align(Alignment.CenterStart),
-                    ) {
-                        Text("清空")
-                    }
-                }
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(selected) }) { Text("保存") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { selected = emptySet() }) { Text("清空") }
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text("取消") }
+                TextButton(onClick = { onSave(selected) }) { Text("保存") }
+            }
+        },
     )
 
     if (createTagGroupVisible && onCreateTagGroup != null) {

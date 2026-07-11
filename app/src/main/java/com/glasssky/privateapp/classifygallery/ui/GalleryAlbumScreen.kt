@@ -283,6 +283,7 @@ fun AlbumScreen(
                 GridPositionScrollbar(
                     listState = listState,
                     itemCount = gridRows.size + 1,
+                    bottomPadding = 136.dp,
                 )
             }
         }

@@ -8,6 +8,7 @@ package com.glasssky.privateapp.classifygallery.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,7 +31,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -90,8 +95,10 @@ fun MediaDetailScreen(
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var pendingPageAfterDelete by rememberSaveable { mutableIntStateOf(-1) }
+    var imageZoomed by remember { mutableStateOf(false) }
 
     LaunchedEffect(currentItem.id) {
+        imageZoomed = false
         onLoadDetails(currentItem)
     }
     LaunchedEffect(detailItems.size, pendingPageAfterDelete) {
@@ -123,6 +130,7 @@ fun MediaDetailScreen(
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
+                    userScrollEnabled = !imageZoomed,
                 ) { page ->
                     val item = detailItems.getOrNull(page) ?: return@HorizontalPager
                     Box(
@@ -144,19 +152,11 @@ fun MediaDetailScreen(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
-                            val context = LocalContext.current
-                            AsyncImage(
-                                model = remember(item.uri) {
-                                    ImageRequest.Builder(context)
-                                        .data(item.uri)
-                                        .size(1440)
-                                        .precision(Precision.INEXACT)
-                                        .crossfade(false)
-                                        .build()
+                            ZoomableDetailImage(
+                                item = item,
+                                onZoomChanged = { zoomed ->
+                                    if (page == currentPage) imageZoomed = zoomed
                                 },
-                                contentDescription = item.displayName,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize(),
                             )
                         }
                     }
@@ -276,5 +276,52 @@ fun MediaDetailScreen(
             },
         )
     }
+}
+
+@Composable
+private fun ZoomableDetailImage(
+    item: MediaItem,
+    onZoomChanged: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    var scale by remember(item.id) { mutableFloatStateOf(1f) }
+    var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+    AsyncImage(
+        model = remember(item.uri) {
+            ImageRequest.Builder(context)
+                .data(item.uri)
+                .size(1440)
+                .precision(Precision.INEXACT)
+                .crossfade(false)
+                .build()
+        },
+        contentDescription = item.displayName,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(item.id) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val newScale = (scale * zoom).coerceIn(1f, 5f)
+                    if (newScale == 1f) {
+                        offset = Offset.Zero
+                    } else {
+                        val maxX = size.width * (newScale - 1f) / 2f
+                        val maxY = size.height * (newScale - 1f) / 2f
+                        offset = Offset(
+                            x = (offset.x + pan.x).coerceIn(-maxX, maxX),
+                            y = (offset.y + pan.y).coerceIn(-maxY, maxY),
+                        )
+                    }
+                    scale = newScale
+                    onZoomChanged(newScale > 1f)
+                }
+            }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offset.x
+                translationY = offset.y
+            },
+    )
 }
 

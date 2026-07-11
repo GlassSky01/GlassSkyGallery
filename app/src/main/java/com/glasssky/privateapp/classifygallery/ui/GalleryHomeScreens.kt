@@ -84,6 +84,7 @@ fun HomeScreen(
 ) {
     var imageSelectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedImageIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
+    val categoriesScrollState = rememberScrollState()
     val deviceMediaIds = remember(uiState.snapshot.deviceMedia) {
         uiState.snapshot.deviceMedia.mapTo(linkedSetOf()) { it.id }
     }
@@ -186,6 +187,7 @@ fun HomeScreen(
                 onMoveAndReorderTag = onMoveAndReorderTag,
                 searchExpanded = uiState.categorySearchExpanded,
                 onSearchExpandedChange = onCategorySearchExpandedChange,
+                scrollState = categoriesScrollState,
             )
         }
     }
@@ -280,22 +282,25 @@ fun AlbumsScreen(
         return
     }
 
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(3),
-        state = gridState,
-        modifier = modifier,
-        contentPadding = PaddingValues(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        items(albums, key = { it.key }) { album ->
-            AlbumCard(
-                title = album.title,
-                count = album.count,
-                cover = album.cover,
-                onClick = { onOpenAlbum(album) },
-            )
+    Box(modifier = modifier) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            state = gridState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(albums, key = { it.key }) { album ->
+                AlbumCard(
+                    title = album.title,
+                    count = album.count,
+                    cover = album.cover,
+                    onClick = { onOpenAlbum(album) },
+                )
+            }
         }
+        GridPositionScrollbar(gridState = gridState, itemCount = albums.size)
     }
 }
 
@@ -323,6 +328,7 @@ fun CategoriesScreen(
     onMoveAndReorderTag: (Long, Long, List<Long>) -> Unit,
     searchExpanded: Boolean,
     onSearchExpandedChange: (Boolean) -> Unit,
+    scrollState: androidx.compose.foundation.ScrollState,
 ) {
     var anyDialog by rememberSaveable { mutableStateOf(false) }
     var allDialog by rememberSaveable { mutableStateOf(false) }
@@ -337,12 +343,14 @@ fun CategoriesScreen(
         categories.filter { it.tag != null }.associateBy { it.tag!!.id }
     }
 
-    Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    Box(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
         SearchPanel(
             snapshot = snapshot,
             anyTags = anyTags,
@@ -370,16 +378,18 @@ fun CategoriesScreen(
             onOpenCategory = onOpenCategory,
         )
 
-        snapshot.groupedTags().forEach { section ->
-            val sectionCategories = section.tags.mapNotNull { tag -> categoryByTagId[tag.id] }
-            if (sectionCategories.isNotEmpty()) {
-                GroupSectionTitle(title = "${section.group.name}:")
-                CategoryGrid(
-                    categories = sectionCategories,
-                    onOpenCategory = onOpenCategory,
-                )
+            snapshot.groupedTags().forEach { section ->
+                val sectionCategories = section.tags.mapNotNull { tag -> categoryByTagId[tag.id] }
+                if (sectionCategories.isNotEmpty()) {
+                    GroupSectionTitle(title = "${section.group.name}:")
+                    CategoryGrid(
+                        categories = sectionCategories,
+                        onOpenCategory = onOpenCategory,
+                    )
+                }
             }
         }
+        ScrollPositionScrollbar(scrollState = scrollState)
     }
 
     if (anyDialog) {
