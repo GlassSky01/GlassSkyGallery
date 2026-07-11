@@ -54,7 +54,6 @@ fun MediaDetailScreen(
     onBack: () -> Unit,
     onSaveTags: (List<Long>, Set<Long>) -> Unit,
     onImport: (MediaItem, Set<Long>) -> Unit,
-    onCompress: (MediaItem) -> Unit,
     onDeleteItem: (MediaItem) -> Unit,
     onRenameItem: (MediaItem, String) -> Unit,
     onCopyItem: (MediaItem, String) -> Unit,
@@ -183,7 +182,6 @@ fun MediaDetailScreen(
                             currentItem = currentItem,
                             allowImport = allowImport,
                             onImport = { showImportDialog = true },
-                            onCompress = { onCompress(currentItem) },
                             onTag = { showTagDialog = true },
                             onDelete = { showDeleteDialog = true },
                             onCopy = { showCopySheet = true },
@@ -194,7 +192,6 @@ fun MediaDetailScreen(
                         ReadOnlyDetailActionBar(
                             allowImport = allowImport,
                             onImport = { showImportDialog = true },
-                            onCompress = { onCompress(currentItem) },
                             onInfo = { showInfoDialog = true },
                         )
                     }

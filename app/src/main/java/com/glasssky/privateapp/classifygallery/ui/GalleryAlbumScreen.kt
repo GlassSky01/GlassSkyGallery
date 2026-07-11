@@ -265,11 +265,24 @@ fun AlbumScreen(
                             },
                         )
                     }
+                    item(key = "bottom-placeholder-row") {
+                        MediaRow(
+                            row = List(snapshot.imageGridColumns) { null },
+                            totalColumns = snapshot.imageGridColumns,
+                            selectedIds = emptySet(),
+                            showSelectionControls = false,
+                            gap = 1.dp,
+                            onClick = {},
+                            onLongClick = {},
+                            onExpand = {},
+                            onToggleSelected = {},
+                        )
+                    }
                 }
 
                 GridPositionScrollbar(
                     listState = listState,
-                    itemCount = gridRows.size,
+                    itemCount = gridRows.size + 1,
                 )
             }
         }

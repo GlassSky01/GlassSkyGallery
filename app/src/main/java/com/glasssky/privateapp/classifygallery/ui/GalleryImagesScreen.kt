@@ -201,11 +201,24 @@ fun EnhancedImagesScreen(
                     )
                 }
             }
+            item(key = "bottom-placeholder-row") {
+                MediaRow(
+                    row = List(snapshot.imageGridColumns) { null },
+                    totalColumns = snapshot.imageGridColumns,
+                    selectedIds = emptySet(),
+                    showSelectionControls = false,
+                    gap = 1.dp,
+                    onClick = {},
+                    onLongClick = {},
+                    onExpand = {},
+                    onToggleSelected = {},
+                )
+            }
         }
 
         GridPositionScrollbar(
             listState = listState,
-            itemCount = listEntries.size,
+            itemCount = listEntries.size + 1,
         )
 
         if (selectionMode) {

@@ -138,6 +138,14 @@ fun TagPickerDialog(
                     )
                 }
                 if (groupedSections.isEmpty()) Text("还没有符合条件的标签。")
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    TextButton(
+                        onClick = { selected = emptySet() },
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    ) {
+                        Text("清空")
+                    }
+                }
             }
         },
         confirmButton = { TextButton(onClick = { onSave(selected) }) { Text("保存") } },
@@ -158,7 +166,14 @@ fun TagPickerDialog(
             title = "新建标签",
             hint = "标签名称",
             onDismiss = { createTagForGroupId = null },
-            onCreate = { name -> onCreateTag(name, targetGroupId) { if (it.isSuccess) createTagForGroupId = null } },
+            onCreate = { name ->
+                onCreateTag(name, targetGroupId) { result ->
+                    result.getOrNull()?.let { newTagId ->
+                        selected = selected + newTagId
+                        createTagForGroupId = null
+                    }
+                }
+            },
         )
     }
 }
@@ -278,11 +293,15 @@ fun TagManagementDialog(
         onDismissRequest = onDismiss,
         title = { Text("标签管理") },
         text = {
-            LazyColumn(
-                state = rememberLazyListState(),
-                modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(12.dp),
             ) {
+                LazyColumn(
+                    state = rememberLazyListState(),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 item(key = "create-group") {
                     CreateTagGroupRow(onClick = { createGroup = true })
                 }
@@ -315,6 +334,7 @@ fun TagManagementDialog(
                             CreateTagRow(onClick = { createTagGroupId = group.id })
                         }
                     }
+                }
                 }
             }
         },

@@ -207,27 +207,55 @@ class LibraryRepository(
         refresh()
     }
 
-    suspend fun saveTagsForMediaIds(mediaIds: List<Long>, tagIds: Set<Long>) = withContext(Dispatchers.IO) {
+    suspend fun saveTagsForMediaIds(
+        mediaIds: List<Long>,
+        tagIds: Set<Long>,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ) = withContext(Dispatchers.IO) {
+        onProgress(0, 2)
         dao.replaceTagsForMediaIds(mediaIds, tagIds)
+        onProgress(1, 2)
         refresh()
+        onProgress(2, 2)
     }
 
-    suspend fun addTagsForMediaIds(mediaIds: List<Long>, tagIds: Set<Long>) = withContext(Dispatchers.IO) {
-        if (tagIds.isEmpty()) return@withContext
+    suspend fun addTagsForMediaIds(
+        mediaIds: List<Long>,
+        tagIds: Set<Long>,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ) = withContext(Dispatchers.IO) {
+        onProgress(0, 2)
+        if (tagIds.isEmpty()) {
+            onProgress(2, 2)
+            return@withContext
+        }
         appendTagsToMediaIds(mediaIds, tagIds)
+        onProgress(1, 2)
         refresh()
+        onProgress(2, 2)
     }
 
-    suspend fun removeTagsForMediaIds(mediaIds: List<Long>, tagIds: Set<Long>) = withContext(Dispatchers.IO) {
-        if (tagIds.isEmpty()) return@withContext
-        mediaIds.forEach { mediaId ->
+    suspend fun removeTagsForMediaIds(
+        mediaIds: List<Long>,
+        tagIds: Set<Long>,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ) = withContext(Dispatchers.IO) {
+        val total = mediaIds.size.coerceAtLeast(1) + 1
+        onProgress(0, total)
+        if (tagIds.isEmpty()) {
+            onProgress(total, total)
+            return@withContext
+        }
+        mediaIds.forEachIndexed { index, mediaId ->
             val current = currentTagIdsOf(mediaId)
             val updated = current - tagIds
             if (updated.size != current.size) {
                 dao.replaceTagsForMedia(mediaId, updated)
             }
+            onProgress(index + 1, total)
         }
         refresh()
+        onProgress(total, total)
     }
 
     suspend fun setAlbumCover(albumKey: String, mediaId: Long) = withContext(Dispatchers.IO) {
@@ -520,11 +548,18 @@ class LibraryRepository(
         refresh()
     }
 
-    suspend fun deleteMedia(items: List<MediaItem>) = withContext(Dispatchers.IO) {
-        items.forEach { item ->
+    suspend fun deleteMedia(
+        items: List<MediaItem>,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ) = withContext(Dispatchers.IO) {
+        val total = items.size.coerceAtLeast(1) + 1
+        onProgress(0, total)
+        items.forEachIndexed { index, item ->
             context.contentResolver.delete(item.uri, null, null)
+            onProgress(index + 1, total)
         }
         refresh()
+        onProgress(total, total)
     }
 
     suspend fun renameAlbum(items: List<MediaItem>, newAlbumName: String) = withContext(Dispatchers.IO) {
@@ -1180,7 +1215,7 @@ class LibraryRepository(
     private fun parseMigrationManifest(content: String): MigrationManifest {
         val json = JSONObject(content)
         if (json.optString("format") != "classify-gallery-migration") {
-            throw IOException("这不是分类图库的迁移包")
+            throw IOException("这不是璃空相册的迁移包")
         }
 
         val groups = json.optJSONArray("tagGroups")?.let { array ->

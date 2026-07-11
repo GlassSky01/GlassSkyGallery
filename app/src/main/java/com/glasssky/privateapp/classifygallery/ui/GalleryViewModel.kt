@@ -242,20 +242,20 @@ class GalleryViewModel(
     }
 
     fun saveTags(mediaIds: List<Long>, tagIds: Set<Long>) {
-        repositoryTask(successText = "分类已保存") {
-            repository.saveTagsForMediaIds(mediaIds, tagIds)
+        progressRepositoryTask(title = "正在保存分类", successText = "分类已保存") { onProgress ->
+            repository.saveTagsForMediaIds(mediaIds, tagIds, onProgress)
         }
     }
 
     fun addTags(mediaIds: List<Long>, tagIds: Set<Long>) {
-        repositoryTask(successText = "分类已保存") {
-            repository.addTagsForMediaIds(mediaIds, tagIds)
+        progressRepositoryTask(title = "正在保存分类", successText = "分类已保存") { onProgress ->
+            repository.addTagsForMediaIds(mediaIds, tagIds, onProgress)
         }
     }
 
     fun removeTags(mediaIds: List<Long>, tagIds: Set<Long>) {
-        repositoryTask(successText = "分类已保存") {
-            repository.removeTagsForMediaIds(mediaIds, tagIds)
+        progressRepositoryTask(title = "正在保存分类", successText = "分类已保存") { onProgress ->
+            repository.removeTagsForMediaIds(mediaIds, tagIds, onProgress)
         }
     }
 
@@ -322,8 +322,8 @@ class GalleryViewModel(
     }
 
     fun deleteMedia(items: List<MediaItem>, successText: String = "已删除") {
-        repositoryTask(successText = successText) {
-            repository.deleteMedia(items)
+        progressRepositoryTask(title = "正在删除图片", successText = successText) { onProgress ->
+            repository.deleteMedia(items, onProgress)
         }
     }
 
