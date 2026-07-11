@@ -100,6 +100,7 @@ fun MediaDetailScreen(
     val pagerState = rememberPagerState(initialPage = initialIndex) { detailItems.size }
     val detailScope = rememberCoroutineScope()
     val currentPage = pagerState.currentPage.coerceIn(0, detailItems.lastIndex)
+    val settledPage = pagerState.settledPage.coerceIn(0, detailItems.lastIndex)
     val currentItem = detailItems[currentPage]
     val currentTags = remember(snapshot, currentItem.id) {
         snapshot.tagsOf(currentItem.id).map { it.id }.toSet()
@@ -180,7 +181,7 @@ fun MediaDetailScreen(
                         } else {
                             ZoomableDetailImage(
                                 item = item,
-                                resetKey = currentPage,
+                                resetKey = settledPage,
                                 onClick = { showChrome = !showChrome },
                                 onPagerScrollEnabledChange = { enabled ->
                                     if (page == currentPage) pagerScrollEnabled = enabled
@@ -377,16 +378,22 @@ private fun ZoomableDetailImage(
                         val animationScope = this
                         var flingJob: Job? = null
                         awaitEachGesture {
-                            flingJob?.cancel()
                             val velocityTracker = VelocityTracker()
                             var handledSinglePointerPan = false
-                            awaitFirstDown(requireUnconsumed = false)
+                            val firstDown = awaitFirstDown(requireUnconsumed = false)
+                            flingJob?.cancel()
+                            velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
                             do {
                                 val event = awaitPointerEvent()
                                 val pressedChanges = event.changes.filter { it.pressed }
                                 val pressedPointers = pressedChanges.size
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
+                                if (pressedPointers <= 1) {
+                                    event.changes.firstOrNull { it.id == firstDown.id }?.let { change ->
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    }
+                                }
                                 val handlesGesture = scale > 1f || pressedPointers > 1 || zoomChange != 1f
                                 if (handlesGesture) {
                                     val previousScale = scale
@@ -424,10 +431,7 @@ private fun ZoomableDetailImage(
                                         scale = newScale
                                         event.changes.forEach { change -> change.consume() }
                                         if (pressedPointers == 1 && zoomChange == 1f) {
-                                            pressedChanges.firstOrNull()?.let { change ->
-                                                velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                                handledSinglePointerPan = true
-                                            }
+                                            handledSinglePointerPan = true
                                         }
                                         val onHorizontalBoundary = newScale == 1f ||
                                             offset.x >= maxX - 1f || offset.x <= -maxX + 1f
@@ -448,7 +452,7 @@ private fun ZoomableDetailImage(
                                         )
                                         animateDecay(
                                             initialVelocity = Offset(velocity.x, velocity.y),
-                                            animationSpec = exponentialDecay(frictionMultiplier = 2.2f),
+                                            animationSpec = exponentialDecay(frictionMultiplier = 1.1f),
                                         ) {
                                             offset = value
                                         }
