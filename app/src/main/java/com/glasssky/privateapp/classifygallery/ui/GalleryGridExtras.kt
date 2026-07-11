@@ -1,8 +1,7 @@
 package com.glasssky.privateapp.classifygallery.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,7 +31,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -46,7 +44,7 @@ fun GridPositionScrollbar(
     itemCount: Int,
     modifier: Modifier = Modifier,
 ) {
-    if (itemCount <= 0) return
+    if (itemCount <= 0 || (!listState.canScrollBackward && !listState.canScrollForward)) return
 
     val scrollRequests = remember { Channel<Pair<Int, Int>>(Channel.CONFLATED) }
     var dragging by remember { mutableStateOf(false) }
@@ -75,37 +73,30 @@ fun GridPositionScrollbar(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .width(laneWidth)
-                .fillMaxHeight()
-                .pointerInput(itemCount, maxOffsetPx) {
-                    awaitEachGesture {
-                        val knobWidthPx = size.width.toFloat() / 2f
-                        val knobLeftPx = (size.width.toFloat() - knobWidthPx) / 2f
-                        val knobRightPx = knobLeftPx + knobWidthPx
-                        val knobHeightPx = knobWidthPx * 2.75f
-                        val knobTopPx = currentKnobOffsetPx
-                        val knobBottomPx = knobTopPx + knobHeightPx
-
-                        val firstDown = awaitFirstDown(
-                            requireUnconsumed = false,
-                            pass = PointerEventPass.Initial,
-                        )
-                        val insideKnob = firstDown.position.x in knobLeftPx..knobRightPx &&
-                            firstDown.position.y in knobTopPx..knobBottomPx
-                        if (!insideKnob) return@awaitEachGesture
-
-                        dragging = true
-                        var dragKnobOffsetPx = currentKnobOffsetPx
-                        draggedKnobOffsetPx = dragKnobOffsetPx
-                        var previousY = firstDown.position.y
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val change = event.changes.firstOrNull { it.id == firstDown.id } ?: break
-                                if (!change.pressed) break
-                                val deltaY = change.position.y - previousY
-                                previousY = change.position.y
-                                if (deltaY != 0f && maxOffsetPx > 0f) {
-                                    dragKnobOffsetPx = (dragKnobOffsetPx + deltaY).coerceIn(0f, maxOffsetPx)
+                .fillMaxHeight(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = knobOffsetDp)
+                    .width(knobWidth)
+                    .height(knobHeight)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(knobWidth / 2))
+                    .background(Color.Black.copy(alpha = knobAlpha))
+                    .pointerInput(itemCount, maxOffsetPx) {
+                        var dragKnobOffsetPx = 0f
+                        detectDragGestures(
+                            onDragStart = {
+                                dragging = true
+                                dragKnobOffsetPx = currentKnobOffsetPx
+                                draggedKnobOffsetPx = dragKnobOffsetPx
+                            },
+                            onDragEnd = { dragging = false },
+                            onDragCancel = { dragging = false },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                if (dragAmount.y != 0f && maxOffsetPx > 0f) {
+                                    dragKnobOffsetPx = (dragKnobOffsetPx + dragAmount.y).coerceIn(0f, maxOffsetPx)
                                     draggedKnobOffsetPx = dragKnobOffsetPx
                                     val progress = dragKnobOffsetPx / maxOffsetPx
                                     val averageItemSize = averageVisibleItemSize(listState) ?: 1f
@@ -117,27 +108,13 @@ fun GridPositionScrollbar(
                                         .coerceAtLeast(0)
                                     scrollRequests.trySend(targetIndex to targetOffset)
                                 }
-                                change.consume()
-                            }
-                        } finally {
-                            dragging = false
-                        }
-                    }
-                },
-        ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = knobOffsetDp)
-                    .width(knobWidth)
-                    .height(knobHeight)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(knobWidth / 2))
-                    .background(Color.Black.copy(alpha = knobAlpha)),
+                            },
+                        )
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(iconSize / 4),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowUp,

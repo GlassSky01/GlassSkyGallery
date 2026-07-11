@@ -54,6 +54,7 @@ data class GalleryUiState(
     val route: Route = Route.Home(BottomTab.Images),
     val anyTags: Set<Long> = emptySet(),
     val allTags: Set<Long> = emptySet(),
+    val categorySearchExpanded: Boolean = false,
     val sortMode: SortMode = SortMode.NewestFirst,
     val isBusy: Boolean = false,
     val busyTitle: String = "",
@@ -84,6 +85,10 @@ class GalleryViewModel(
 
     fun switchTab(tab: BottomTab) {
         _uiState.update { it.copy(route = Route.Home(tab)) }
+    }
+
+    fun setCategorySearchExpanded(expanded: Boolean) {
+        _uiState.update { it.copy(categorySearchExpanded = expanded) }
     }
 
     fun openAlbum(album: AlbumSummary) {

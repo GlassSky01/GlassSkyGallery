@@ -64,6 +64,7 @@ fun HomeScreen(
     onUpdateColumns: (Int) -> Unit,
     onSearchAnyChange: (Set<Long>) -> Unit,
     onSearchAllChange: (Set<Long>) -> Unit,
+    onCategorySearchExpandedChange: (Boolean) -> Unit,
     onReplaceTags: (List<Long>, Set<Long>) -> Unit,
     onAddTags: (List<Long>, Set<Long>) -> Unit,
     onRemoveTags: (List<Long>, Set<Long>) -> Unit,
@@ -83,7 +84,6 @@ fun HomeScreen(
 ) {
     var imageSelectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedImageIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
-    var categorySearchExpanded by rememberSaveable { mutableStateOf(false) }
     val deviceMediaIds = remember(uiState.snapshot.deviceMedia) {
         uiState.snapshot.deviceMedia.mapTo(linkedSetOf()) { it.id }
     }
@@ -184,8 +184,8 @@ fun HomeScreen(
                 onDeleteGroup = onDeleteGroup,
                 onReorderGroups = onReorderGroups,
                 onMoveAndReorderTag = onMoveAndReorderTag,
-                searchExpanded = categorySearchExpanded,
-                onSearchExpandedChange = { categorySearchExpanded = it },
+                searchExpanded = uiState.categorySearchExpanded,
+                onSearchExpandedChange = onCategorySearchExpandedChange,
             )
         }
     }

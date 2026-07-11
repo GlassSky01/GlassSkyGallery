@@ -97,6 +97,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onUpdateColumns = viewModel::updateImageColumns,
                     onSearchAnyChange = viewModel::setSearchAny,
                     onSearchAllChange = viewModel::setSearchAll,
+                    onCategorySearchExpandedChange = viewModel::setCategorySearchExpanded,
                     onReplaceTags = viewModel::saveTags,
                     onAddTags = viewModel::addTags,
                     onRemoveTags = viewModel::removeTags,
