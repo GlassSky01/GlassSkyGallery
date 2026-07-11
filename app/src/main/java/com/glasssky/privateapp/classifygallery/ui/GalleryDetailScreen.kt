@@ -31,8 +31,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.glasssky.privateapp.classifygallery.data.model.LibrarySnapshot
 import com.glasssky.privateapp.classifygallery.data.model.MediaItem
 import com.glasssky.privateapp.classifygallery.data.model.MediaKind
@@ -142,8 +145,16 @@ fun MediaDetailScreen(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
+                            val context = LocalContext.current
                             AsyncImage(
-                                model = item.uri,
+                                model = remember(item.uri) {
+                                    ImageRequest.Builder(context)
+                                        .data(item.uri)
+                                        .size(1440)
+                                        .precision(Precision.INEXACT)
+                                        .crossfade(false)
+                                        .build()
+                                },
                                 contentDescription = item.displayName,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize(),

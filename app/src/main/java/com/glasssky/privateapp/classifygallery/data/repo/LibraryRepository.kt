@@ -307,14 +307,22 @@ class LibraryRepository(
         context.contentResolver.openOutputStream(targetUri)?.use { output ->
             ZipOutputStream(BufferedOutputStream(output)).use { zip ->
                 zip.setLevel(Deflater.NO_COMPRESSION)
+                coroutineContext.ensureActive()
                 zip.putNextEntry(ZipEntry("manifest.json"))
                 zip.write(buildMigrationManifest(state).toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
 
                 state.media.forEachIndexed { index, item ->
+                    coroutineContext.ensureActive()
                     zip.putNextEntry(mediaZipEntry(migrationArchivePath(item), item))
                     context.contentResolver.openInputStream(item.uri)?.use { input ->
-                        input.copyTo(zip)
+                        val buffer = ByteArray(256 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            zip.write(buffer, 0, count)
+                        }
                     } ?: throw IOException("无法读取 ${item.displayName}")
                     zip.closeEntry()
                     onProgress(35 + ((index + 1) * 60 / state.media.size.coerceAtLeast(1)), 100)
@@ -445,7 +453,7 @@ class LibraryRepository(
             FileOutputStream(descriptor.fileDescriptor).channel.use { channel ->
                 channel.truncate(0)
                 SevenZOutputFile(channel).use { sevenZ ->
-                    sevenZ.setContentCompression(SevenZMethod.LZMA2)
+                    sevenZ.setContentCompression(SevenZMethod.COPY)
                     sevenZ.putArchiveEntry(SevenZArchiveEntry().apply {
                         name = "$folderName/"
                         isDirectory = true
@@ -464,7 +472,7 @@ class LibraryRepository(
                         }
                         sevenZ.putArchiveEntry(entry)
                     context.contentResolver.openInputStream(item.uri)?.use { input ->
-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            val buffer = ByteArray(256 * 1024)
                             while (true) {
                                 coroutineContext.ensureActive()
                                 val count = input.read(buffer)

@@ -61,6 +61,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import coil.request.videoFrameMillis
 import com.glasssky.privateapp.classifygallery.data.model.CategorySummary
 import com.glasssky.privateapp.classifygallery.data.model.MediaItem
@@ -79,6 +80,8 @@ fun MediaThumbnail(
         ImageRequest.Builder(context)
             .data(item.uri)
             .apply { if (item.kind == MediaKind.Video) videoFrameMillis(0) }
+            .size(512)
+            .precision(Precision.INEXACT)
             .crossfade(false)
             .build()
     }

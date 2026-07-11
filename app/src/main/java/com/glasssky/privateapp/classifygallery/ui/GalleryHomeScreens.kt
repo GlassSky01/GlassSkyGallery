@@ -83,6 +83,7 @@ fun HomeScreen(
 ) {
     var imageSelectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedImageIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
+    var categorySearchExpanded by rememberSaveable { mutableStateOf(false) }
     val deviceMediaIds = remember(uiState.snapshot.deviceMedia) {
         uiState.snapshot.deviceMedia.mapTo(linkedSetOf()) { it.id }
     }
@@ -183,6 +184,8 @@ fun HomeScreen(
                 onDeleteGroup = onDeleteGroup,
                 onReorderGroups = onReorderGroups,
                 onMoveAndReorderTag = onMoveAndReorderTag,
+                searchExpanded = categorySearchExpanded,
+                onSearchExpandedChange = { categorySearchExpanded = it },
             )
         }
     }
@@ -318,8 +321,9 @@ fun CategoriesScreen(
     onDeleteGroup: (Long) -> Unit,
     onReorderGroups: (List<Long>) -> Unit,
     onMoveAndReorderTag: (Long, Long, List<Long>) -> Unit,
+    searchExpanded: Boolean,
+    onSearchExpandedChange: (Boolean) -> Unit,
 ) {
-    var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var anyDialog by rememberSaveable { mutableStateOf(false) }
     var allDialog by rememberSaveable { mutableStateOf(false) }
     var managementDialog by rememberSaveable { mutableStateOf(false) }
@@ -345,7 +349,7 @@ fun CategoriesScreen(
             allTags = allTags,
             resultCount = results.size,
             expanded = searchExpanded,
-            onToggleExpanded = { searchExpanded = !searchExpanded },
+            onToggleExpanded = { onSearchExpandedChange(!searchExpanded) },
             onOpenAnyPicker = { anyDialog = true },
             onOpenAllPicker = { allDialog = true },
             onViewResults = { onOpenSearchResults(results, "标签查看") },

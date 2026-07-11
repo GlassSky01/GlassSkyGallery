@@ -21,12 +21,12 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,8 +36,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
 import kotlin.math.roundToInt
 import kotlin.math.floor
 
@@ -49,10 +48,15 @@ fun GridPositionScrollbar(
 ) {
     if (itemCount <= 0) return
 
-    val scrollScope = rememberCoroutineScope()
-    var scrollJob by remember { mutableStateOf<Job?>(null) }
+    val scrollRequests = remember { Channel<Pair<Int, Int>>(Channel.CONFLATED) }
     var dragging by remember { mutableStateOf(false) }
     var draggedKnobOffsetPx by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(listState, itemCount) {
+        for ((targetIndex, targetOffset) in scrollRequests) {
+            listState.scrollToItem(targetIndex, targetOffset)
+        }
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().padding(bottom = 56.dp)) {
         val density = LocalDensity.current
@@ -111,10 +115,7 @@ fun GridPositionScrollbar(
                                     val targetOffset = (targetDistance - targetIndex * averageItemSize)
                                         .roundToInt()
                                         .coerceAtLeast(0)
-                                    scrollJob?.cancel()
-                                    scrollJob = scrollScope.launch {
-                                        listState.scrollToItem(targetIndex, targetOffset)
-                                    }
+                                    scrollRequests.trySend(targetIndex to targetOffset)
                                 }
                                 change.consume()
                             }
