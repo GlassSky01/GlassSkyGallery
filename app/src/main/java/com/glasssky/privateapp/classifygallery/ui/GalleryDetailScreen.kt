@@ -12,7 +12,10 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
@@ -41,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
+import coil.size.Size
 import com.glasssky.privateapp.classifygallery.data.model.LibrarySnapshot
 import com.glasssky.privateapp.classifygallery.data.model.MediaItem
 import com.glasssky.privateapp.classifygallery.data.model.MediaKind
@@ -136,9 +140,13 @@ fun MediaDetailScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .combinedClickable(
-                                onClick = { showChrome = !showChrome },
-                                onLongClick = {},
+                            .then(
+                                if (item.kind == MediaKind.Video) {
+                                    Modifier.combinedClickable(
+                                        onClick = { showChrome = !showChrome },
+                                        onLongClick = {},
+                                    )
+                                } else Modifier
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -154,6 +162,7 @@ fun MediaDetailScreen(
                         } else {
                             ZoomableDetailImage(
                                 item = item,
+                                onClick = { showChrome = !showChrome },
                                 onZoomChanged = { zoomed ->
                                     if (page == currentPage) imageZoomed = zoomed
                                 },
@@ -281,47 +290,59 @@ fun MediaDetailScreen(
 @Composable
 private fun ZoomableDetailImage(
     item: MediaItem,
+    onClick: () -> Unit,
     onZoomChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
-    AsyncImage(
-        model = remember(item.uri) {
-            ImageRequest.Builder(context)
-                .data(item.uri)
-                .size(1440)
-                .precision(Precision.INEXACT)
-                .crossfade(false)
-                .build()
-        },
-        contentDescription = item.displayName,
-        contentScale = ContentScale.Fit,
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(item.id) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val newScale = (scale * zoom).coerceIn(1f, 5f)
-                    if (newScale == 1f) {
-                        offset = Offset.Zero
-                    } else {
-                        val maxX = size.width * (newScale - 1f) / 2f
-                        val maxY = size.height * (newScale - 1f) / 2f
-                        offset = Offset(
-                            x = (offset.x + pan.x).coerceIn(-maxX, maxX),
-                            y = (offset.y + pan.y).coerceIn(-maxY, maxY),
-                        )
-                    }
-                    scale = newScale
-                    onZoomChanged(newScale > 1f)
-                }
-            }
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                translationX = offset.x
-                translationY = offset.y
+    BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val imageAspectRatio = if (item.width > 0 && item.height > 0) {
+            item.width.toFloat() / item.height.toFloat()
+        } else 1f
+        val containerAspectRatio = maxWidth.value / maxHeight.value
+        val fittedModifier = if (imageAspectRatio >= containerAspectRatio) {
+            Modifier.fillMaxWidth().aspectRatio(imageAspectRatio)
+        } else {
+            Modifier.fillMaxHeight().aspectRatio(imageAspectRatio)
+        }
+        AsyncImage(
+            model = remember(item.uri) {
+                ImageRequest.Builder(context)
+                    .data(item.uri)
+                    .size(Size.ORIGINAL)
+                    .precision(Precision.EXACT)
+                    .crossfade(false)
+                    .build()
             },
-    )
+            contentDescription = item.displayName,
+            contentScale = ContentScale.Fit,
+            modifier = fittedModifier
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                }
+                .combinedClickable(onClick = onClick, onLongClick = {})
+                .pointerInput(item.id) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val newScale = (scale * zoom).coerceIn(1f, 5f)
+                        if (newScale == 1f) {
+                            offset = Offset.Zero
+                        } else {
+                            val maxX = size.width * (newScale - 1f) / 2f
+                            val maxY = size.height * (newScale - 1f) / 2f
+                            offset = Offset(
+                                x = (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                y = (offset.y + pan.y).coerceIn(-maxY, maxY),
+                            )
+                        }
+                        scale = newScale
+                        onZoomChanged(newScale > 1f)
+                    }
+                },
+        )
+    }
 }
 
