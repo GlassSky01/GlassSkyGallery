@@ -1,5 +1,6 @@
 package com.glasssky.privateapp.glassskygallery.data.repo
 
+import android.app.PendingIntent
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -566,6 +567,14 @@ class LibraryRepository(
         }
         refresh()
         onProgress(total, total)
+    }
+
+    fun createDeleteRequest(items: List<MediaItem>): PendingIntent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || items.isEmpty()) return null
+        return MediaStore.createDeleteRequest(
+            context.contentResolver,
+            items.map { it.uri }.distinct(),
+        )
     }
 
     suspend fun renameAlbum(items: List<MediaItem>, newAlbumName: String) = withContext(Dispatchers.IO) {

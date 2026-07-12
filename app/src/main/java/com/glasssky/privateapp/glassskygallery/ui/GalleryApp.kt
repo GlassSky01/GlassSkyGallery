@@ -1,7 +1,9 @@
 package com.glasssky.privateapp.glassskygallery.ui
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -52,6 +54,19 @@ fun GalleryApp(viewModel: GalleryViewModel) {
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { result ->
         hasPermission = result.values.all { it }
+    }
+    val deleteMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        viewModel.completeDeleteAuthorization(result.resultCode == Activity.RESULT_OK)
+    }
+
+    LaunchedEffect(uiState.deleteAuthorizationRequest?.id) {
+        val request = uiState.deleteAuthorizationRequest ?: return@LaunchedEffect
+        deleteMediaLauncher.launch(
+            IntentSenderRequest.Builder(request.pendingIntent.intentSender).build(),
+        )
+        viewModel.consumeDeleteAuthorizationRequest()
     }
 
     LaunchedEffect(uiState.message) {

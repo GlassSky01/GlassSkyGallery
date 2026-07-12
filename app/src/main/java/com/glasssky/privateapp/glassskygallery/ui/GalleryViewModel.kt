@@ -1,5 +1,6 @@
 package com.glasssky.privateapp.glassskygallery.ui
 
+import android.app.PendingIntent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -62,6 +63,7 @@ data class GalleryUiState(
     val busyCompleted: Int = 0,
     val busyTotal: Int = 0,
     val busyInterruptionPrompt: BusyInterruptionPrompt? = null,
+    val deleteAuthorizationRequest: DeleteAuthorizationRequest? = null,
     val message: String? = null,
 )
 
@@ -70,11 +72,18 @@ data class BusyInterruptionPrompt(
     val nextTitle: String,
 )
 
+data class DeleteAuthorizationRequest(
+    val id: Long,
+    val pendingIntent: PendingIntent,
+)
+
 class GalleryViewModel(
     private val repository: LibraryRepository,
 ) : ViewModel() {
     private var busyJob: Job? = null
     private var busyOperationId = 0L
+    private var deleteAuthorizationId = 0L
+    private var pendingDeleteSuccessText = "已删除"
     private var pendingBusyAction: (() -> Unit)? = null
     private val _uiState = MutableStateFlow(GalleryUiState())
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
@@ -326,8 +335,38 @@ class GalleryViewModel(
     }
 
     fun deleteMedia(items: List<MediaItem>, successText: String = "已删除") {
-        progressRepositoryTask(title = "正在删除图片", successText = successText) { onProgress ->
-            repository.deleteMedia(items, onProgress)
+        if (items.isEmpty()) return
+        requestOperationStart("正在删除图片") {
+            val deleteRequest = repository.createDeleteRequest(items)
+            if (deleteRequest != null) {
+                pendingDeleteSuccessText = successText
+                _uiState.update {
+                    it.copy(
+                        deleteAuthorizationRequest = DeleteAuthorizationRequest(
+                            id = ++deleteAuthorizationId,
+                            pendingIntent = deleteRequest,
+                        ),
+                    )
+                }
+            } else {
+                launchBusyOperation(title = "正在删除图片", successText = successText) { onProgress ->
+                    repository.deleteMedia(items, onProgress)
+                }
+            }
+        }
+    }
+
+    fun consumeDeleteAuthorizationRequest() {
+        _uiState.update { it.copy(deleteAuthorizationRequest = null) }
+    }
+
+    fun completeDeleteAuthorization(granted: Boolean) {
+        if (!granted) {
+            _uiState.update { it.copy(message = "已取消删除") }
+            return
+        }
+        launchBusyOperation(title = "正在刷新图库", successText = pendingDeleteSuccessText) {
+            repository.refresh()
         }
     }
 
