@@ -279,6 +279,7 @@ fun TagManagementDialog(
 ) {
     var target by remember { mutableStateOf<TagManagementTarget?>(null) }
     var renameTarget by remember { mutableStateOf<TagManagementTarget?>(null) }
+    var deleteTarget by remember { mutableStateOf<TagManagementTarget?>(null) }
     var moveTarget by remember { mutableStateOf<TagEntity?>(null) }
     var createGroup by rememberSaveable { mutableStateOf(false) }
     var createTagGroupId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -357,7 +358,7 @@ fun TagManagementDialog(
                     onReorderGroups(reordered.map { it.id })
                 })
                 add("重命名" to { renameTarget = currentTarget })
-                if (!currentTarget.group.isDefault) add("删除" to { onDeleteGroup(currentTarget.group.id) })
+                if (!currentTarget.group.isDefault) add("删除" to { deleteTarget = currentTarget })
             },
             onDismiss = { target = null },
             onActionChosen = { it(); target = null },
@@ -377,11 +378,34 @@ fun TagManagementDialog(
                 })
                 add("重命名" to { renameTarget = currentTarget })
                 add("修改组" to { moveTarget = currentTarget.tag })
-                add("删除" to { onDeleteTag(currentTarget.tag.id) })
+                add("删除" to { deleteTarget = currentTarget })
             },
             onDismiss = { target = null },
             onActionChosen = { it(); target = null },
             blackOptionBorders = true,
+        )
+        null -> Unit
+    }
+    when (val currentDelete = deleteTarget) {
+        is TagManagementTarget.Group -> ConfirmDialog(
+            title = "删除标签组",
+            body = "确认删除组:${currentDelete.group.name}?\n删除标签组会一并删除包含的所有标签",
+            confirmText = "删除",
+            onDismiss = { deleteTarget = null },
+            onConfirm = {
+                onDeleteGroup(currentDelete.group.id)
+                deleteTarget = null
+            },
+        )
+        is TagManagementTarget.Tag -> ConfirmDialog(
+            title = "删除标签",
+            body = "确认删除标签:${currentDelete.tag.name}?",
+            confirmText = "删除",
+            onDismiss = { deleteTarget = null },
+            onConfirm = {
+                onDeleteTag(currentDelete.tag.id)
+                deleteTarget = null
+            },
         )
         null -> Unit
     }
@@ -795,4 +819,3 @@ fun InfoDialog(
         },
     )
 }
-
