@@ -119,15 +119,15 @@ fun TagPickerDialog(
                 if (onCreateTagGroup != null) {
                     Surface(
                         modifier = Modifier.fillMaxWidth().clickable { createTagGroupVisible = true },
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, Color.Black),
+                        border = BorderStroke(1.dp, Color(0xFFC0C0C0)),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("新建标签组", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                            Text("新建标签组", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = Color.Black)
                             Text("+")
                         }
                     }
@@ -425,15 +425,15 @@ fun TagManagementDialog(
 private fun CreateTagGroupRow(onClick: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, Color(0xFFC0C0C0)),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("新建标签组", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("新建标签组", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), color = Color.Black)
             IconButton(onClick = onClick) {
                 Icon(Icons.Rounded.Add, contentDescription = "新建标签组")
             }
@@ -475,15 +475,15 @@ fun TagManagementGroupRow(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, Color.Black),
+        border = BorderStroke(1.dp, Color(0xFFC0C0C0)),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(group.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(group.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), color=Color.Black)
             IconButton(onClick = onToggle) {
                 Icon(if (collapsed) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = if (collapsed) "展开" else "收起")
             }
