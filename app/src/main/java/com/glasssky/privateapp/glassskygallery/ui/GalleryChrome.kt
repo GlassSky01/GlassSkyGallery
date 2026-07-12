@@ -519,24 +519,24 @@ fun DetailActionBar(
                         onRename()
                     },
                 )
-                DropdownMenuItem(
-                    text = { Text("详细信息") },
-                    onClick = {
-                        expanded = false
-                        onInfo()
-                    },
-                )
+                if (allowImport) {
+                    DropdownMenuItem(
+                        text = { Text("导入") },
+                        onClick = {
+                            expanded = false
+                            onImport()
+                        },
+                    )
+                }
             }
         }
-        if (allowImport) {
-            ActionBarButton(
-                icon = Icons.Rounded.Image,
-                label = "导入",
-                tint = Color.White,
-                modifier = Modifier.weight(1f),
-                onClick = onImport,
-            )
-        }
+        ActionBarButton(
+            icon = Icons.Rounded.MoreVert,
+            label = "详细信息",
+            tint = Color.White,
+            modifier = Modifier.weight(1f),
+            onClick = onInfo,
+        )
     }
 }
 
@@ -551,13 +551,6 @@ fun ReadOnlyDetailActionBar(
         containerColor = Color.Black.copy(alpha = 0.28f),
         showBorder = false,
     ) {
-        ActionBarButton(
-            icon = Icons.Rounded.MoreVert,
-            label = "详细信息",
-            tint = Color.White,
-            modifier = Modifier.weight(1f),
-            onClick = onInfo,
-        )
         if (allowImport) {
             ActionBarButton(
                 icon = Icons.Rounded.Image,
@@ -569,6 +562,13 @@ fun ReadOnlyDetailActionBar(
         } else {
             Spacer(Modifier.weight(1f))
         }
+        ActionBarButton(
+            icon = Icons.Rounded.MoreVert,
+            label = "详细信息",
+            tint = Color.White,
+            modifier = Modifier.weight(1f),
+            onClick = onInfo,
+        )
     }
 }
 
