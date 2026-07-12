@@ -86,13 +86,21 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onOpenDetail = viewModel::openDetail,
                     onImport = viewModel::importMedia,
                     onCompress = { items ->
-                        pendingCompressedItems = items
-                        compressSelectionLauncher.launch(default7zName("所选原图"))
+                        viewModel.requestOperationStart("正在导出图片") {
+                            pendingCompressedItems = items
+                            compressSelectionLauncher.launch(default7zName("所选原图"))
+                        }
                     },
                     onRefresh = viewModel::refreshApp,
-                    onImportMigration = { importMigrationLauncher.launch(arrayOf("application/zip", "*/*")) },
+                    onImportMigration = {
+                        viewModel.requestOperationStart("正在导入迁移包") {
+                            importMigrationLauncher.launch(arrayOf("application/zip", "*/*"))
+                        }
+                    },
                     onExportMigration = {
-                        exportMigrationLauncher.launch(defaultZipName("璃空相册迁移"))
+                        viewModel.requestOperationStart("正在导出迁移包") {
+                            exportMigrationLauncher.launch(defaultZipName("璃空相册迁移"))
+                        }
                     },
                     onUpdateColumns = viewModel::updateImageColumns,
                     onSearchAnyChange = viewModel::setSearchAny,
@@ -136,8 +144,10 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onRenameAlbum = viewModel::renameAlbum,
                     onCopyItems = viewModel::copyMedia,
                     onCompressItems = { items ->
-                        pendingCompressedItems = items
-                        compressSelectionLauncher.launch(default7zName("所选原图"))
+                        viewModel.requestOperationStart("正在导出图片") {
+                            pendingCompressedItems = items
+                            compressSelectionLauncher.launch(default7zName("所选原图"))
+                        }
                     },
                     onSetAlbumCover = viewModel::setAlbumCover,
                     onCreateTag = viewModel::createTag,
@@ -172,6 +182,16 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                 completed = uiState.busyCompleted,
                 total = uiState.busyTotal,
                 onCancel = viewModel::cancelBusyOperation,
+            )
+        }
+
+        uiState.busyInterruptionPrompt?.let { prompt ->
+            ConfirmDialog(
+                title = "中断当前操作？",
+                body = "${prompt.currentTitle}尚未完成。继续将中断当前操作，并开始${prompt.nextTitle}。",
+                confirmText = "中断并继续",
+                onDismiss = viewModel::dismissBusyInterruption,
+                onConfirm = viewModel::confirmBusyInterruption,
             )
         }
 

@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -60,13 +61,21 @@ data class GalleryUiState(
     val busyTitle: String = "",
     val busyCompleted: Int = 0,
     val busyTotal: Int = 0,
+    val busyInterruptionPrompt: BusyInterruptionPrompt? = null,
     val message: String? = null,
+)
+
+data class BusyInterruptionPrompt(
+    val currentTitle: String,
+    val nextTitle: String,
 )
 
 class GalleryViewModel(
     private val repository: LibraryRepository,
 ) : ViewModel() {
     private var busyJob: Job? = null
+    private var busyOperationId = 0L
+    private var pendingBusyAction: (() -> Unit)? = null
     private val _uiState = MutableStateFlow(GalleryUiState())
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
 
@@ -146,19 +155,14 @@ class GalleryViewModel(
     }
 
     fun refreshApp() {
-        busyJob?.cancel()
-        busyJob = viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, busyTitle = "正在刷新相册", busyCompleted = 0, busyTotal = 0) }
-            try {
+        requestOperationStart("正在刷新相册") {
+            launchBusyOperation(
+                title = "正在刷新相册",
+                successText = "相册已刷新",
+                cancellationText = "刷新已取消",
+                failureText = "刷新失败",
+            ) {
                 repository.refresh()
-                _uiState.update { it.copy(message = "相册已刷新") }
-            } catch (_: CancellationException) {
-                _uiState.update { it.copy(message = "刷新已取消") }
-            } catch (error: Throwable) {
-                _uiState.update { it.copy(message = error.message ?: "刷新失败") }
-            } finally {
-                _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
-                busyJob = null
             }
         }
     }
@@ -362,7 +366,37 @@ class GalleryViewModel(
     }
 
     fun cancelBusyOperation() {
+        dismissBusyInterruption()
         busyJob?.cancel()
+    }
+
+    fun requestOperationStart(title: String, action: () -> Unit) {
+        if (busyJob?.isActive == true || _uiState.value.isBusy) {
+            pendingBusyAction = action
+            _uiState.update {
+                it.copy(
+                    busyInterruptionPrompt = BusyInterruptionPrompt(
+                        currentTitle = it.busyTitle.ifBlank { "当前操作" },
+                        nextTitle = title,
+                    ),
+                )
+            }
+        } else {
+            action()
+        }
+    }
+
+    fun confirmBusyInterruption() {
+        val action = pendingBusyAction ?: return dismissBusyInterruption()
+        pendingBusyAction = null
+        _uiState.update { it.copy(busyInterruptionPrompt = null) }
+        busyJob?.cancel()
+        action()
+    }
+
+    fun dismissBusyInterruption() {
+        pendingBusyAction = null
+        _uiState.update { it.copy(busyInterruptionPrompt = null) }
     }
 
     private fun progressRepositoryTask(
@@ -370,44 +404,72 @@ class GalleryViewModel(
         successText: String,
         block: suspend ((Int, Int) -> Unit) -> Unit,
     ) {
-        busyJob?.cancel()
-        busyJob = viewModelScope.launch {
+        requestOperationStart(title) {
+            launchBusyOperation(title = title, successText = successText) { onProgress ->
+                block(onProgress)
+            }
+        }
+    }
+
+    private fun repositoryTask(successText: String, block: suspend () -> Unit) {
+        requestOperationStart("正在处理") {
+            launchBusyOperation(title = "正在处理", successText = successText) {
+                block()
+            }
+        }
+    }
+
+    private fun launchBusyOperation(
+        title: String,
+        successText: String,
+        cancellationText: String = "操作已取消",
+        failureText: String = "操作失败",
+        block: suspend (onProgress: (Int, Int) -> Unit) -> Unit,
+    ) {
+        val operationId = ++busyOperationId
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             _uiState.update {
-                it.copy(isBusy = true, busyTitle = title, busyCompleted = 0, busyTotal = 0)
+                it.copy(
+                    isBusy = true,
+                    busyTitle = title,
+                    busyCompleted = 0,
+                    busyTotal = 0,
+                    busyInterruptionPrompt = null,
+                )
             }
             val onProgress: (Int, Int) -> Unit = { completed, total ->
-                _uiState.update {
-                    it.copy(busyCompleted = completed.coerceAtLeast(0), busyTotal = total.coerceAtLeast(0))
+                if (busyOperationId == operationId) {
+                    _uiState.update {
+                        it.copy(
+                            busyCompleted = completed.coerceAtLeast(0),
+                            busyTotal = total.coerceAtLeast(0),
+                        )
+                    }
                 }
             }
             try {
                 block(onProgress)
-                _uiState.update { it.copy(message = successText) }
+                if (busyOperationId == operationId) {
+                    _uiState.update { it.copy(message = successText) }
+                }
             } catch (_: CancellationException) {
-                _uiState.update { it.copy(message = "操作已取消") }
+                if (busyOperationId == operationId) {
+                    _uiState.update { it.copy(message = cancellationText) }
+                }
             } catch (error: Throwable) {
-                _uiState.update { it.copy(message = error.message ?: "操作失败") }
+                if (busyOperationId == operationId) {
+                    _uiState.update { it.copy(message = error.message ?: failureText) }
+                }
             } finally {
-                _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
-                busyJob = null
+                if (busyOperationId == operationId) {
+                    _uiState.update {
+                        it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0)
+                    }
+                    busyJob = null
+                }
             }
         }
-    }
-    private fun repositoryTask(successText: String, block: suspend () -> Unit) {
-        busyJob?.cancel()
-        busyJob = viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, busyTitle = "正在处理", busyCompleted = 0, busyTotal = 0) }
-            try {
-                block()
-                _uiState.update { it.copy(message = successText) }
-            } catch (_: CancellationException) {
-                _uiState.update { it.copy(message = "操作已取消") }
-            } catch (error: Throwable) {
-                _uiState.update { it.copy(message = error.message ?: "操作失败") }
-            } finally {
-                _uiState.update { it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0) }
-                busyJob = null
-            }
-        }
+        busyJob = job
+        job.start()
     }
 }

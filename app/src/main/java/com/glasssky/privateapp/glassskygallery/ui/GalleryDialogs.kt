@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -110,13 +111,17 @@ fun TagPickerDialog(
                     label = { Text("搜索标签") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color.Black,
+                        unfocusedBorderColor = Color.Black,
+                    ),
                 )
                 if (onCreateTagGroup != null) {
                     Surface(
                         modifier = Modifier.fillMaxWidth().clickable { createTagGroupVisible = true },
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        border = BorderStroke(1.dp, Color.Black),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
@@ -356,6 +361,7 @@ fun TagManagementDialog(
             },
             onDismiss = { target = null },
             onActionChosen = { it(); target = null },
+            blackOptionBorders = true,
         )
         is TagManagementTarget.Tag -> ActionChoiceDialog(
             title = currentTarget.tag.name,
@@ -375,6 +381,7 @@ fun TagManagementDialog(
             },
             onDismiss = { target = null },
             onActionChosen = { it(); target = null },
+            blackOptionBorders = true,
         )
         null -> Unit
     }
@@ -470,7 +477,7 @@ fun TagManagementGroupRow(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, Color.Black),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 12.dp, end = 4.dp),
@@ -724,6 +731,7 @@ fun ActionChoiceDialog(
     actions: List<Pair<String, () -> Unit>>,
     onDismiss: () -> Unit,
     onActionChosen: (() -> Unit) -> Unit,
+    blackOptionBorders: Boolean = false,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -731,11 +739,21 @@ fun ActionChoiceDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 actions.forEach { (label, action) ->
-                    OutlinedButton(
-                        onClick = { onActionChosen(action) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(label)
+                    if (blackOptionBorders) {
+                        OutlinedButton(
+                            onClick = { onActionChosen(action) },
+                            modifier = Modifier.fillMaxWidth(),
+                            border = BorderStroke(1.dp, Color.Black),
+                        ) {
+                            Text(label)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onActionChosen(action) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(label)
+                        }
                     }
                 }
             }
