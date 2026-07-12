@@ -6,11 +6,15 @@
 
 package com.glasssky.privateapp.glassskygallery.ui
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -22,19 +26,24 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,6 +75,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
@@ -139,6 +151,36 @@ fun MediaDetailScreen(
     var exiting by remember { mutableStateOf(false) }
     val targetPreviewBounds = previewBounds[currentItem.id]
         ?: previewBounds[detailItems[initialIndex].id]
+    val activity = LocalContext.current as? Activity
+
+    DisposableEffect(activity) {
+        val window = activity?.window
+        val insetsController = window?.let {
+            WindowCompat.getInsetsController(it, it.decorView)
+        }
+        val wasLightStatusBars = insetsController?.isAppearanceLightStatusBars
+        insetsController?.isAppearanceLightStatusBars = false
+        onDispose {
+            insetsController?.show(WindowInsetsCompat.Type.statusBars())
+            if (wasLightStatusBars != null) {
+                insetsController.isAppearanceLightStatusBars = wasLightStatusBars
+            }
+        }
+    }
+
+    LaunchedEffect(activity, showChrome) {
+        val window = activity?.window
+        val insetsController = window?.let {
+            WindowCompat.getInsetsController(it, it.decorView)
+        }
+        if (showChrome) {
+            insetsController?.show(WindowInsetsCompat.Type.statusBars())
+        } else {
+            insetsController?.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController?.hide(WindowInsetsCompat.Type.statusBars())
+        }
+    }
 
     fun requestBack() {
         if (exiting) return
@@ -185,6 +227,7 @@ fun MediaDetailScreen(
             .background(Color.Black.copy(alpha = transitionProgress.value.coerceIn(0f, 1f))),
     ) {
         val unit = maxHeight / 13
+        val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val transitionFinished = transitionProgress.value >= 0.999f && !exiting
         val chromeVisible = showChrome && !exiting
         Box(
@@ -241,18 +284,26 @@ fun MediaDetailScreen(
                 }
             }
         }
-        if (chromeVisible) {
+        AnimatedVisibility(
+            visible = chromeVisible,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(unit + statusBarHeight)
+                .align(Alignment.TopCenter)
+                .zIndex(1f),
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(unit)
-                    .align(Alignment.TopCenter)
-                    .zIndex(1f),
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f)),
             ) {
                 DetailTopBar(
                     modifier = Modifier
                         .fillMaxSize()
-                        .statusBarsPadding(),
+                        .statusBarsPadding()
+                        .padding(bottom = 4.dp),
                     timestamp = detailInfo["保存时间"] ?: title,
                     onBack = ::requestBack,
                     selected = selectionIds?.let { currentItem.id in it },
@@ -261,14 +312,18 @@ fun MediaDetailScreen(
                     },
                 )
             }
-            if (selectionIds == null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(unit * 2f)
-                        .align(Alignment.BottomCenter)
-                        .zIndex(1f),
-                ) {
+        }
+        AnimatedVisibility(
+            visible = chromeVisible && selectionIds == null,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(unit * 2f)
+                .align(Alignment.BottomCenter)
+                .zIndex(1f),
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
                     Box(modifier = Modifier.height(unit)) {
                     Filmstrip(
                         items = detailItems,
@@ -300,7 +355,6 @@ fun MediaDetailScreen(
                             )
                         }
                     }
-                }
             }
         }
         val destinationBounds = mediaBounds?.let { fittedImageBounds(it, currentItem) }

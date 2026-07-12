@@ -84,6 +84,8 @@ import com.glasssky.privateapp.glassskygallery.data.model.LibrarySnapshot
 import com.glasssky.privateapp.glassskygallery.data.model.MediaItem
 import kotlin.math.roundToInt
 
+private const val DETAIL_TOP_BAR_TEXT_SCALE = 1.2f
+
 @Composable
 fun MainTopBar(
     title: String,
@@ -457,7 +459,6 @@ fun DetailTopBar(
 ) {
     Row(
         modifier = modifier
-            .background(Color.Black.copy(alpha = 0.28f))
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -467,6 +468,7 @@ fun DetailTopBar(
         Text(
             text = timestamp,
             color = Color.White,
+            fontSize = MaterialTheme.typography.bodyLarge.fontSize * DETAIL_TOP_BAR_TEXT_SCALE,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
