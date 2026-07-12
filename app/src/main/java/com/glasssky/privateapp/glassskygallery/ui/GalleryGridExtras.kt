@@ -274,18 +274,18 @@ fun ImportSelectionActionBar(
 ) {
     BottomActionSurface(modifier = modifier) {
         ActionBarButton(
-            icon = Icons.Rounded.Collections,
-            label = "压缩原图",
-            enabled = enabled,
-            modifier = Modifier.weight(1f),
-            onClick = onCompress,
-        )
-        ActionBarButton(
             icon = Icons.Rounded.Image,
             label = "导入",
             enabled = enabled,
             modifier = Modifier.weight(1f),
             onClick = onImport,
+        )
+        ActionBarButton(
+            icon = Icons.Rounded.Collections,
+            label = "压缩原图",
+            enabled = enabled,
+            modifier = Modifier.weight(1f),
+            onClick = onCompress,
         )
     }
 }
