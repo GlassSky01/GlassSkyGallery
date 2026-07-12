@@ -224,11 +224,11 @@ fun ImportPickerScreen(
                         selectedIds = selectedIds,
                         showSelectionControls = true,
                         gap = 1.dp,
-                        onClick = { item ->
+                        onClick = { item, _ ->
                             selectedIds = toggleSelection(selectedIds, item.id)
                         },
                         onLongClick = {},
-                        onExpand = { item ->
+                        onExpand = { item, _ ->
                             val index = filteredItems.indexOf(item)
                             if (index >= 0) {
                                 onPreview(filteredItems, index)

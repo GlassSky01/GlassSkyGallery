@@ -31,8 +31,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -164,11 +166,13 @@ fun SearchPanel(
     snapshot: LibrarySnapshot,
     anyTags: Set<Long>,
     allTags: Set<Long>,
+    excludedTags: Set<Long>,
     resultCount: Int,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     onOpenAnyPicker: () -> Unit,
     onOpenAllPicker: () -> Unit,
+    onOpenExcludedPicker: () -> Unit,
     onViewResults: () -> Unit,
 ) {
     Surface(
@@ -219,6 +223,11 @@ fun SearchPanel(
                         title = "都包含",
                         tags = allTags.mapNotNull { id -> snapshot.tags.find { it.id == id } },
                         onClick = onOpenAllPicker,
+                    )
+                    SearchTagSummaryRow(
+                        title = "排除",
+                        tags = excludedTags.mapNotNull { id -> snapshot.tags.find { it.id == id } },
+                        onClick = onOpenExcludedPicker,
                     )
                     OutlinedButton(
                         onClick = onViewResults,
@@ -443,6 +452,8 @@ fun DetailTopBar(
     modifier: Modifier,
     timestamp: String,
     onBack: () -> Unit,
+    selected: Boolean? = null,
+    onToggleSelected: (() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
@@ -458,7 +469,28 @@ fun DetailTopBar(
             color = Color.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
+        if (selected != null && onToggleSelected != null) {
+            IconButton(onClick = onToggleSelected) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .background(if (selected) Color.White else Color.Transparent, CircleShape)
+                        .border(2.dp, Color.White, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "已选择",
+                            tint = Color.Black,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

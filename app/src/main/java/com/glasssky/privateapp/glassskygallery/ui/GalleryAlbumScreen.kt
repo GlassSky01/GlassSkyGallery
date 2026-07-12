@@ -8,6 +8,7 @@ package com.glasssky.privateapp.glassskygallery.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.glasssky.privateapp.glassskygallery.data.model.LibrarySnapshot
@@ -40,10 +43,11 @@ fun AlbumScreen(
     snapshot: LibrarySnapshot,
     sortMode: SortMode,
     editable: Boolean,
+    listState: LazyListState,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onSetSortMode: (SortMode) -> Unit,
-    onOpenDetail: (List<MediaItem>, Int, String) -> Unit,
+    onOpenDetail: (List<MediaItem>, Int, String, Set<Long>?, Map<Long, Rect>) -> Unit,
     onUpdateColumns: (Int) -> Unit,
     onReplaceTags: (List<Long>, Set<Long>) -> Unit,
     onAddTags: (List<Long>, Set<Long>) -> Unit,
@@ -56,6 +60,9 @@ fun AlbumScreen(
     onSetAlbumCover: (String, Long) -> Unit,
     onCreateTag: (String, Long, (Result<Long>) -> Unit) -> Unit,
     onCreateTagGroup: (String, (Result<Long>) -> Unit) -> Unit,
+    detailReturnRequest: DetailReturnRequest?,
+    onDetailReturnHandled: () -> Unit,
+    onPreviewBoundsChanged: (Long, Rect) -> Unit,
 ) {
     var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
@@ -67,6 +74,9 @@ fun AlbumScreen(
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var coverPickMode by rememberSaveable { mutableStateOf(false) }
     var albumMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    val previewBounds = remember { mutableMapOf<Long, Rect>() }
+    val displayedSelectionMode = detailReturnRequest?.selectedIds != null || selectionMode
+    val displayedSelectedIds = detailReturnRequest?.selectedIds ?: selectedIds
 
     val gapPx = with(LocalDensity.current) { 1.dp.toPx() }
     val allowImportSelection = !editable
@@ -76,13 +86,20 @@ fun AlbumScreen(
     val gridRows = remember(gridItems, snapshot.imageGridColumns) {
         chunkIntoRows(gridItems, snapshot.imageGridColumns)
     }
-    val listState = remember(title, sortMode, gridRows.size) {
-        LazyListState(
-            firstVisibleItemIndex = gridRows.lastIndex.coerceAtLeast(0),
-        )
-    }
     val scrollScope = rememberCoroutineScope()
     val selectedItems = remember(gridItems, selectedIds) { gridItems.filter { it.id in selectedIds } }
+
+    LaunchedEffect(detailReturnRequest, gridRows) {
+        detailReturnRequest?.let { request ->
+            selectionMode = request.selectedIds != null
+            selectedIds = request.selectedIds.orEmpty()
+            val rowIndex = gridRows.indexOfFirst { row -> row.any { it?.id == request.mediaId } }
+            if (rowIndex >= 0) {
+                listState.ensureAlbumItemFullyVisible(rowIndex)
+            }
+            onDetailReturnHandled()
+        }
+    }
 
     BackHandler(enabled = selectionMode || coverPickMode) {
         when {
@@ -101,16 +118,16 @@ fun AlbumScreen(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            if (selectionMode) {
+            if (displayedSelectionMode) {
                 SelectionTopBar(
-                    selectedCount = selectedIds.size,
+                    selectedCount = displayedSelectedIds.size,
                     totalCount = sortedItems.size,
                     onCancel = {
                         selectionMode = false
                         selectedIds = emptySet()
                     },
                     onSelectAll = {
-                        selectedIds = if (selectedIds.size == sortedItems.size) {
+                        selectedIds = if (displayedSelectedIds.size == sortedItems.size) {
                             emptySet()
                         } else {
                             sortedItems.map { it.id }.toSet()
@@ -150,13 +167,13 @@ fun AlbumScreen(
             }
         },
         bottomBar = {
-            if (selectionMode && allowImportSelection) {
+            if (displayedSelectionMode && allowImportSelection) {
                 ImportSelectionActionBar(
                     enabled = selectedIds.isNotEmpty(),
                     onCompress = { onCompressItems(selectedItems) },
                     onImport = { showImportDialog = true },
                 )
-            } else if (selectionMode && editable) {
+            } else if (displayedSelectionMode && editable) {
                 SelectionActionBar(
                     enabled = selectedIds.isNotEmpty(),
                     onTag = { showTagActionDialog = true },
@@ -221,10 +238,11 @@ fun AlbumScreen(
                         MediaRow(
                             row = row,
                             totalColumns = snapshot.imageGridColumns,
-                            selectedIds = selectedIds,
-                            showSelectionControls = selectionMode,
+                            selectedIds = displayedSelectedIds,
+                            showSelectionControls = displayedSelectionMode,
                             gap = 1.dp,
-                            onClick = { item ->
+                            onClick = { item, bounds ->
+                                previewBounds[item.id] = bounds
                                 when {
                                     editable && coverPickMode -> {
                                         onSetAlbumCover(item.albumKey, item.id)
@@ -238,7 +256,7 @@ fun AlbumScreen(
                                     else -> {
                                         val index = gridItems.indexOf(item)
                                         if (index >= 0) {
-                                            onOpenDetail(gridItems, index, title)
+                                            onOpenDetail(gridItems, index, title, null, previewBounds.toMap())
                                         }
                                     }
                                 }
@@ -249,10 +267,17 @@ fun AlbumScreen(
                                     selectedIds = selectedIds + item.id
                                 }
                             },
-                            onExpand = { item ->
+                            onExpand = { item, bounds ->
+                                previewBounds[item.id] = bounds
                                 val index = gridItems.indexOf(item)
                                 if (index >= 0) {
-                                    onOpenDetail(gridItems, index, title)
+                                    onOpenDetail(
+                                        gridItems,
+                                        index,
+                                        title,
+                                        displayedSelectedIds.takeIf { displayedSelectionMode },
+                                        previewBounds.toMap(),
+                                    )
                                 }
                             },
                             onToggleSelected = { item ->
@@ -263,6 +288,10 @@ fun AlbumScreen(
                                     selectedIds = toggleSelection(selectedIds, item.id)
                                 }
                             },
+                            onBoundsChanged = { item, bounds ->
+                                previewBounds[item.id] = bounds
+                                onPreviewBoundsChanged(item.id, bounds)
+                            },
                         )
                     }
                     item(key = "bottom-placeholder-row") {
@@ -272,9 +301,9 @@ fun AlbumScreen(
                             selectedIds = emptySet(),
                             showSelectionControls = false,
                             gap = 1.dp,
-                            onClick = {},
+                            onClick = { _, _ -> },
                             onLongClick = {},
-                            onExpand = {},
+                            onExpand = { _, _ -> },
                             onToggleSelected = {},
                         )
                     }
@@ -380,6 +409,36 @@ fun AlbumScreen(
                 selectedIds = emptySet()
             },
         )
+    }
+}
+
+private suspend fun LazyListState.ensureAlbumItemFullyVisible(index: Int) {
+    val layoutInfo = layoutInfo
+    val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+    if (visibleItem != null) {
+        val topDelta = visibleItem.offset - layoutInfo.viewportStartOffset
+        val bottomDelta = visibleItem.offset + visibleItem.size - layoutInfo.viewportEndOffset
+        when {
+            topDelta < 0 -> animateScrollBy(topDelta.toFloat())
+            bottomDelta > 0 -> animateScrollBy(bottomDelta.toFloat())
+        }
+        return
+    }
+
+    val firstVisible = layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: firstVisibleItemIndex
+    if (index < firstVisible) {
+        scrollToItem(index)
+    } else {
+        val estimatedSize = layoutInfo.visibleItemsInfo
+            .filter { it.size > 0 }
+            .map { it.size }
+            .average()
+            .takeIf { !it.isNaN() }
+            ?.toInt()
+            ?: 0
+        val desiredOffset = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset - estimatedSize)
+            .coerceAtLeast(0)
+        scrollToItem(index, -desiredOffset)
     }
 }
 

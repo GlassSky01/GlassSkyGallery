@@ -168,13 +168,14 @@ data class LibrarySnapshot(
         }.sortedByDescending { it.sortTimestamp }
     }
 
-    fun search(anyOf: Set<Long>, allOf: Set<Long>): List<MediaItem> {
-        if (anyOf.isEmpty() && allOf.isEmpty()) return emptyList()
+    fun search(anyOf: Set<Long>, allOf: Set<Long>, excluded: Set<Long>): List<MediaItem> {
+        if (anyOf.isEmpty() && allOf.isEmpty() && excluded.isEmpty()) return emptyList()
         return libraryMedia.filter { item ->
             val itemTags = mediaTags[item.id].orEmpty()
             val anyMatch = anyOf.isEmpty() || itemTags.any(anyOf::contains)
             val allMatch = allOf.isEmpty() || allOf.all(itemTags::contains)
-            anyMatch && allMatch
+            val excludedMatch = itemTags.none(excluded::contains)
+            anyMatch && allMatch && excludedMatch
         }.sortedByDescending { it.sortTimestamp }
     }
 

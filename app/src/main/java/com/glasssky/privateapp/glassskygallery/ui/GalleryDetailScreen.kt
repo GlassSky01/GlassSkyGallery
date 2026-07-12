@@ -6,9 +6,11 @@
 
 package com.glasssky.privateapp.glassskygallery.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
@@ -46,14 +49,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
@@ -65,6 +77,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
+private const val DETAIL_SHARED_TRANSITION_DURATION_MS = 150
+
 @Composable
 fun MediaDetailScreen(
     modifier: Modifier,
@@ -73,6 +87,8 @@ fun MediaDetailScreen(
     startIndex: Int,
     editable: Boolean,
     allowImport: Boolean,
+    selectionIds: Set<Long>?,
+    previewBounds: Map<Long, Rect>,
     snapshot: LibrarySnapshot,
     detailInfo: Map<String, String>,
     onBack: () -> Unit,
@@ -84,6 +100,8 @@ fun MediaDetailScreen(
     onLoadDetails: (MediaItem) -> Unit,
     onCreateTag: (String, Long, (Result<Long>) -> Unit) -> Unit,
     onCreateTagGroup: (String, (Result<Long>) -> Unit) -> Unit,
+    onCurrentIndexChange: (Int) -> Unit,
+    onSelectionIdsChange: (Set<Long>) -> Unit,
 ) {
     val detailItems = remember(items) { mutableStateListOf<MediaItem>().apply { addAll(items) } }
     if (detailItems.isEmpty()) {
@@ -116,9 +134,42 @@ fun MediaDetailScreen(
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var pendingPageAfterDelete by rememberSaveable { mutableIntStateOf(-1) }
     var pagerScrollEnabled by remember { mutableStateOf(true) }
+    val transitionProgress = remember { Animatable(0f) }
+    var mediaBounds by remember { mutableStateOf<Rect?>(null) }
+    var exiting by remember { mutableStateOf(false) }
+    val targetPreviewBounds = previewBounds[currentItem.id]
+        ?: previewBounds[detailItems[initialIndex].id]
+
+    fun requestBack() {
+        if (exiting) return
+        exiting = true
+        detailScope.launch {
+            transitionProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(DETAIL_SHARED_TRANSITION_DURATION_MS),
+            )
+            onBack()
+        }
+    }
+
+    BackHandler(onBack = ::requestBack)
+
+    LaunchedEffect(mediaBounds, exiting) {
+        if (mediaBounds != null && !exiting) {
+            if (targetPreviewBounds == null) {
+                transitionProgress.snapTo(1f)
+            } else {
+                transitionProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(DETAIL_SHARED_TRANSITION_DURATION_MS),
+                )
+            }
+        }
+    }
 
     LaunchedEffect(currentItem.id) {
         pagerScrollEnabled = true
+        onCurrentIndexChange(currentPage)
         onLoadDetails(currentItem)
     }
     LaunchedEffect(detailItems.size, pendingPageAfterDelete) {
@@ -131,69 +182,94 @@ fun MediaDetailScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color.Black.copy(alpha = transitionProgress.value.coerceIn(0f, 1f))),
     ) {
         val unit = maxHeight / 13
-        Column(modifier = Modifier.fillMaxSize()) {
-            Box(modifier = Modifier.height(unit)) {
-                if (showChrome) {
-                    DetailTopBar(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .statusBarsPadding(),
-                        timestamp = detailInfo["保存时间"] ?: title,
-                        onBack = onBack,
-                    )
-                }
-            }
-            Box(modifier = Modifier.height(unit * 10f)) {
-                HorizontalPager(
+        val transitionFinished = transitionProgress.value >= 0.999f && !exiting
+        val chromeVisible = showChrome && !exiting
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
+                .onGloballyPositioned { mediaBounds = it.boundsInRoot() }
+                .graphicsLayer {
+                    alpha = if (transitionFinished) 1f else 0f
+                },
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+                userScrollEnabled = pagerScrollEnabled,
+                flingBehavior = PagerDefaults.flingBehavior(
                     state = pagerState,
-                    modifier = Modifier.fillMaxSize(),
-                    userScrollEnabled = pagerScrollEnabled,
-                    flingBehavior = PagerDefaults.flingBehavior(
-                        state = pagerState,
-                        snapPositionalThreshold = 0.25f,
-                    ),
-                ) { page ->
-                    val item = detailItems.getOrNull(page) ?: return@HorizontalPager
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (item.kind == MediaKind.Video) {
-                                    Modifier.combinedClickable(
-                                        onClick = { showChrome = !showChrome },
-                                        onLongClick = {},
-                                    )
-                                } else Modifier
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (item.kind == MediaKind.Video && page == currentPage) {
-                            VideoPane(item = item)
-                        } else if (item.kind == MediaKind.Video) {
-                            MediaThumbnail(
-                                item = item,
-                                contentDescription = item.displayName,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            ZoomableDetailImage(
-                                item = item,
-                                resetKey = settledPage,
-                                onClick = { showChrome = !showChrome },
-                                onPagerScrollEnabledChange = { enabled ->
-                                    if (page == currentPage) pagerScrollEnabled = enabled
-                                },
-                            )
-                        }
+                    snapPositionalThreshold = 0.25f,
+                ),
+            ) { page ->
+                val item = detailItems.getOrNull(page) ?: return@HorizontalPager
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (item.kind == MediaKind.Video) {
+                                Modifier.combinedClickable(
+                                    onClick = { showChrome = !showChrome },
+                                    onLongClick = {},
+                                )
+                            } else Modifier
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (item.kind == MediaKind.Video && page == currentPage) {
+                        VideoPane(item = item)
+                    } else if (item.kind == MediaKind.Video) {
+                        MediaThumbnail(
+                            item = item,
+                            contentDescription = item.displayName,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        ZoomableDetailImage(
+                            item = item,
+                            resetKey = settledPage,
+                            onClick = { showChrome = !showChrome },
+                            onPagerScrollEnabledChange = { enabled ->
+                                if (page == currentPage) pagerScrollEnabled = enabled
+                            },
+                        )
                     }
                 }
             }
-            Box(modifier = Modifier.height(unit)) {
-                if (showChrome) {
+        }
+        if (chromeVisible) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(unit)
+                    .align(Alignment.TopCenter)
+                    .zIndex(1f),
+            ) {
+                DetailTopBar(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding(),
+                    timestamp = detailInfo["保存时间"] ?: title,
+                    onBack = ::requestBack,
+                    selected = selectionIds?.let { currentItem.id in it },
+                    onToggleSelected = selectionIds?.let { selectedIds ->
+                        { onSelectionIdsChange(toggleSelection(selectedIds, currentItem.id)) }
+                    },
+                )
+            }
+            if (selectionIds == null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(unit * 2f)
+                        .align(Alignment.BottomCenter)
+                        .zIndex(1f),
+                ) {
+                    Box(modifier = Modifier.height(unit)) {
                     Filmstrip(
                         items = detailItems,
                         currentIndex = currentPage,
@@ -203,30 +279,53 @@ fun MediaDetailScreen(
                             }
                         },
                     )
-                }
-            }
-            Box(modifier = Modifier.height(unit)) {
-                if (showChrome) {
-                    if (editable) {
-                        DetailActionBar(
-                            currentItem = currentItem,
-                            allowImport = allowImport,
-                            onImport = { showImportDialog = true },
-                            onTag = { showTagDialog = true },
-                            onDelete = { showDeleteDialog = true },
-                            onCopy = { showCopySheet = true },
-                            onRename = { showRenameDialog = true },
-                            onInfo = { showInfoDialog = true },
-                        )
-                    } else {
-                        ReadOnlyDetailActionBar(
-                            allowImport = allowImport,
-                            onImport = { showImportDialog = true },
-                            onInfo = { showInfoDialog = true },
-                        )
+                    }
+                    Box(modifier = Modifier.height(unit)) {
+                        if (editable) {
+                            DetailActionBar(
+                                currentItem = currentItem,
+                                allowImport = allowImport,
+                                onImport = { showImportDialog = true },
+                                onTag = { showTagDialog = true },
+                                onDelete = { showDeleteDialog = true },
+                                onCopy = { showCopySheet = true },
+                                onRename = { showRenameDialog = true },
+                                onInfo = { showInfoDialog = true },
+                            )
+                        } else {
+                            ReadOnlyDetailActionBar(
+                                allowImport = allowImport,
+                                onImport = { showImportDialog = true },
+                                onInfo = { showInfoDialog = true },
+                            )
+                        }
                     }
                 }
             }
+        }
+        val destinationBounds = mediaBounds?.let { fittedImageBounds(it, currentItem) }
+        if (!transitionFinished && targetPreviewBounds != null && destinationBounds != null) {
+            SharedTransitionImage(
+                item = currentItem,
+                sourceBounds = targetPreviewBounds,
+                destinationBounds = destinationBounds,
+                progress = transitionProgress.value,
+            )
+        }
+        if (!transitionFinished) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(Float.MAX_VALUE)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                event.changes.forEach { change -> change.consume() }
+                            }
+                        }
+                    },
+            )
         }
     }
 
@@ -307,6 +406,64 @@ fun MediaDetailScreen(
         )
     }
 }
+
+@Composable
+private fun SharedTransitionImage(
+    item: MediaItem,
+    sourceBounds: Rect,
+    destinationBounds: Rect,
+    progress: Float,
+) {
+    val animatedBounds = interpolateRect(sourceBounds, destinationBounds, progress.coerceIn(0f, 1f))
+    Box(
+        modifier = Modifier
+            .offset {
+                IntOffset(animatedBounds.left.toInt(), animatedBounds.top.toInt())
+            }
+            .layout { measurable, _ ->
+                val width = animatedBounds.width.toInt().coerceAtLeast(1)
+                val height = animatedBounds.height.toInt().coerceAtLeast(1)
+                val placeable = measurable.measure(Constraints.fixed(width, height))
+                layout(width, height) { placeable.place(0, 0) }
+            }
+            .clipToBounds(),
+    ) {
+        MediaThumbnail(
+            item = item,
+            contentDescription = item.displayName,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+private fun fittedImageBounds(container: Rect, item: MediaItem): Rect {
+    val imageRatio = if (item.width > 0 && item.height > 0) {
+        item.width.toFloat() / item.height.toFloat()
+    } else {
+        1f
+    }
+    val containerRatio = container.width / container.height
+    val width: Float
+    val height: Float
+    if (imageRatio >= containerRatio) {
+        width = container.width
+        height = width / imageRatio
+    } else {
+        height = container.height
+        width = height * imageRatio
+    }
+    val left = container.left + (container.width - width) / 2f
+    val top = container.top + (container.height - height) / 2f
+    return Rect(left, top, left + width, top + height)
+}
+
+private fun interpolateRect(start: Rect, end: Rect, progress: Float): Rect = Rect(
+    left = start.left + (end.left - start.left) * progress,
+    top = start.top + (end.top - start.top) * progress,
+    right = start.right + (end.right - start.right) * progress,
+    bottom = start.bottom + (end.bottom - start.bottom) * progress,
+)
 
 @Composable
 private fun ZoomableDetailImage(
@@ -481,4 +638,3 @@ private fun ZoomableDetailImage(
         )
     }
 }
-

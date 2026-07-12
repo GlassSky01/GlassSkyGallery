@@ -2,6 +2,7 @@ package com.glasssky.privateapp.glassskygallery.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,13 +17,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -37,7 +38,7 @@ import kotlinx.coroutines.launch
 fun EnhancedImagesScreen(
     modifier: Modifier,
     snapshot: LibrarySnapshot,
-    onOpenDetail: (List<MediaItem>, Int, String) -> Unit,
+    onOpenDetail: (List<MediaItem>, Int, String, Set<Long>?, Map<Long, Rect>) -> Unit,
     onImport: (List<MediaItem>, Set<Long>) -> Unit,
     onCompress: (List<MediaItem>) -> Unit,
     selectionMode: Boolean,
@@ -50,6 +51,9 @@ fun EnhancedImagesScreen(
     listState: LazyListState,
     initialPositionApplied: Boolean,
     onInitialPositionApplied: () -> Unit,
+    focusMediaId: Long?,
+    onFocusMediaHandled: () -> Unit,
+    onPreviewBoundsChanged: (Long, Rect) -> Unit,
 ) {
     if (snapshot.deviceMedia.isEmpty()) {
         EmptyState(
@@ -63,6 +67,7 @@ fun EnhancedImagesScreen(
     }
 
     var showTagDialog by rememberSaveable { mutableStateOf(false) }
+    val previewBounds = remember { mutableMapOf<Long, Rect>() }
 
     val sortedItems = remember(snapshot.deviceMedia) { snapshot.deviceMedia }
     val gridItems = remember(sortedItems) { sortedItems.reversed() }
@@ -97,15 +102,20 @@ fun EnhancedImagesScreen(
     val scrollScope = rememberCoroutineScope()
     val gapPx = with(LocalDensity.current) { 1.dp.toPx() }
 
-    LaunchedEffect(listEntries.size, initialPositionApplied) {
-        if (!initialPositionApplied && listEntries.isNotEmpty()) {
-            listState.scrollToItem(listEntries.lastIndex)
-            onInitialPositionApplied()
+    LaunchedEffect(focusMediaId, listEntries) {
+        if (focusMediaId != null) {
+            val rowIndex = listEntries.indexOfFirst { entry ->
+                entry is ImagesListEntry.Row && entry.items.any { it?.id == focusMediaId }
+            }
+            if (rowIndex >= 0) {
+                listState.ensureItemFullyVisible(rowIndex)
+            }
+            onFocusMediaHandled()
         }
     }
 
-    LaunchedEffect(listEntries.size, initialPositionApplied) {
-        if (!initialPositionApplied && listEntries.isNotEmpty()) {
+    LaunchedEffect(listEntries.size, initialPositionApplied, focusMediaId) {
+        if (focusMediaId == null && !initialPositionApplied && listEntries.isNotEmpty()) {
             listState.scrollToItem(listEntries.lastIndex)
             onInitialPositionApplied()
         }
@@ -170,13 +180,14 @@ fun EnhancedImagesScreen(
                         selectedIds = selectedIds,
                         showSelectionControls = selectionMode,
                         gap = 1.dp,
-                        onClick = { item ->
+                        onClick = { item, bounds ->
+                            previewBounds[item.id] = bounds
                             if (selectionMode) {
                                 onSelectedIdsChange(toggleSelection(selectedIds, item.id))
                             } else {
                                 val index = gridItems.indexOf(item)
                                 if (index >= 0) {
-                                    onOpenDetail(gridItems, index, "图片")
+                                    onOpenDetail(gridItems, index, "图片", null, previewBounds.toMap())
                                 }
                             }
                         },
@@ -186,10 +197,17 @@ fun EnhancedImagesScreen(
                                 onSelectedIdsChange(selectedIds + item.id)
                             }
                         },
-                        onExpand = { item ->
+                        onExpand = { item, bounds ->
+                            previewBounds[item.id] = bounds
                             val index = gridItems.indexOf(item)
                             if (index >= 0) {
-                                onOpenDetail(gridItems, index, "图片")
+                                onOpenDetail(
+                                    gridItems,
+                                    index,
+                                    "图片",
+                                    selectedIds.takeIf { selectionMode },
+                                    previewBounds.toMap(),
+                                )
                             }
                         },
                         onToggleSelected = { item ->
@@ -197,6 +215,10 @@ fun EnhancedImagesScreen(
                                 onSelectionModeChange(true)
                             }
                             onSelectedIdsChange(toggleSelection(selectedIds, item.id))
+                        },
+                        onBoundsChanged = { item, bounds ->
+                            previewBounds[item.id] = bounds
+                            onPreviewBoundsChanged(item.id, bounds)
                         },
                     )
                 }
@@ -208,9 +230,9 @@ fun EnhancedImagesScreen(
                     selectedIds = emptySet(),
                     showSelectionControls = false,
                     gap = 1.dp,
-                    onClick = {},
+                    onClick = { _, _ -> },
                     onLongClick = {},
-                    onExpand = {},
+                    onExpand = { _, _ -> },
                     onToggleSelected = {},
                 )
             }
@@ -246,6 +268,36 @@ fun EnhancedImagesScreen(
             onCreateTag = onCreateTag,
             onCreateTagGroup = onCreateTagGroup,
         )
+    }
+}
+
+private suspend fun LazyListState.ensureItemFullyVisible(index: Int) {
+    val layoutInfo = layoutInfo
+    val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+    if (visibleItem != null) {
+        val topDelta = visibleItem.offset - layoutInfo.viewportStartOffset
+        val bottomDelta = visibleItem.offset + visibleItem.size - layoutInfo.viewportEndOffset
+        when {
+            topDelta < 0 -> animateScrollBy(topDelta.toFloat())
+            bottomDelta > 0 -> animateScrollBy(bottomDelta.toFloat())
+        }
+        return
+    }
+
+    val firstVisible = layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: firstVisibleItemIndex
+    if (index < firstVisible) {
+        scrollToItem(index)
+    } else {
+        val estimatedSize = layoutInfo.visibleItemsInfo
+            .filter { it.size > 0 }
+            .map { it.size }
+            .average()
+            .takeIf { !it.isNaN() }
+            ?.toInt()
+            ?: 0
+        val desiredOffset = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset - estimatedSize)
+            .coerceAtLeast(0)
+        scrollToItem(index, -desiredOffset)
     }
 }
 

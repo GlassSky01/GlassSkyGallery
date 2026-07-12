@@ -2,6 +2,7 @@ package com.glasssky.privateapp.glassskygallery.ui
 
 import android.app.PendingIntent
 import android.net.Uri
+import androidx.compose.ui.geometry.Rect
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.glasssky.privateapp.glassskygallery.data.db.TagEntity
@@ -44,18 +45,27 @@ sealed interface Route {
     data class Detail(
         val items: List<MediaItem>,
         val startIndex: Int,
+        val currentIndex: Int,
         val title: String,
         val editable: Boolean,
         val allowImport: Boolean,
+        val selectedIds: Set<Long>?,
+        val previewBounds: Map<Long, Rect>,
         val backRoute: Route,
     ) : Route
 }
+
+data class DetailReturnRequest(
+    val mediaId: Long,
+    val selectedIds: Set<Long>?,
+)
 
 data class GalleryUiState(
     val snapshot: LibrarySnapshot = LibrarySnapshot(),
     val route: Route = Route.Home(BottomTab.Images),
     val anyTags: Set<Long> = emptySet(),
     val allTags: Set<Long> = emptySet(),
+    val excludedTags: Set<Long> = emptySet(),
     val categorySearchExpanded: Boolean = false,
     val sortMode: SortMode = SortMode.NewestFirst,
     val isBusy: Boolean = false,
@@ -64,6 +74,7 @@ data class GalleryUiState(
     val busyTotal: Int = 0,
     val busyInterruptionPrompt: BusyInterruptionPrompt? = null,
     val deleteAuthorizationRequest: DeleteAuthorizationRequest? = null,
+    val detailReturnRequest: DetailReturnRequest? = null,
     val message: String? = null,
 )
 
@@ -148,7 +159,13 @@ class GalleryViewModel(
         }
     }
 
-    fun openDetail(items: List<MediaItem>, index: Int, title: String) {
+    fun openDetail(
+        items: List<MediaItem>,
+        index: Int,
+        title: String,
+        selectedIds: Set<Long>?,
+        previewBounds: Map<Long, Rect>,
+    ) {
         val currentRoute = _uiState.value.route
         val editable = when (currentRoute) {
             is Route.Home -> currentRoute.tab == BottomTab.Categories
@@ -160,7 +177,7 @@ class GalleryViewModel(
             is Route.Album -> currentRoute.backTab == BottomTab.Albums
             is Route.Detail -> currentRoute.allowImport
         }
-        openDetail(items, index, title, editable, allowImport)
+        openDetailWithOptions(items, index, title, editable, allowImport, selectedIds, previewBounds)
     }
 
     fun refreshApp() {
@@ -176,12 +193,14 @@ class GalleryViewModel(
         }
     }
 
-    fun openDetail(
+    private fun openDetailWithOptions(
         items: List<MediaItem>,
         index: Int,
         title: String,
         editable: Boolean,
         allowImport: Boolean = false,
+        selectedIds: Set<Long>? = null,
+        previewBounds: Map<Long, Rect> = emptyMap(),
     ) {
         val currentRoute = _uiState.value.route
         _uiState.update {
@@ -189,9 +208,12 @@ class GalleryViewModel(
                 route = Route.Detail(
                     items = items,
                     startIndex = index,
+                    currentIndex = index,
                     title = title,
                     editable = editable,
                     allowImport = allowImport,
+                    selectedIds = selectedIds,
+                    previewBounds = previewBounds,
                     backRoute = currentRoute,
                 ),
             )
@@ -205,7 +227,51 @@ class GalleryViewModel(
             is Route.Album -> Route.Home(route.backTab)
             is Route.Home -> route
         }
-        _uiState.update { it.copy(route = fallback) }
+        val returnRequest = if (route is Route.Detail && route.items.isNotEmpty()) {
+            DetailReturnRequest(
+                mediaId = route.items[route.currentIndex.coerceIn(route.items.indices)].id,
+                selectedIds = route.selectedIds,
+            )
+        } else {
+            null
+        }
+        _uiState.update { it.copy(route = fallback, detailReturnRequest = returnRequest) }
+    }
+
+    fun updateDetailCurrentIndex(index: Int) {
+        _uiState.update { state ->
+            val route = state.route as? Route.Detail ?: return@update state
+            val currentIndex = index.coerceIn(route.items.indices)
+            state.copy(
+                route = route.copy(currentIndex = currentIndex),
+                detailReturnRequest = DetailReturnRequest(
+                    mediaId = route.items[currentIndex].id,
+                    selectedIds = route.selectedIds,
+                ),
+            )
+        }
+    }
+
+    fun updateDetailPreviewBounds(mediaId: Long, bounds: Rect) {
+        _uiState.update { state ->
+            val route = state.route as? Route.Detail ?: return@update state
+            if (route.previewBounds[mediaId] == bounds) {
+                state
+            } else {
+                state.copy(route = route.copy(previewBounds = route.previewBounds + (mediaId to bounds)))
+            }
+        }
+    }
+
+    fun updateDetailSelection(selectedIds: Set<Long>) {
+        _uiState.update { state ->
+            val route = state.route as? Route.Detail ?: return@update state
+            state.copy(route = route.copy(selectedIds = selectedIds))
+        }
+    }
+
+    fun consumeDetailReturnRequest() {
+        _uiState.update { it.copy(detailReturnRequest = null) }
     }
 
     fun setSearchAny(tags: Set<Long>) {
@@ -214,6 +280,10 @@ class GalleryViewModel(
 
     fun setSearchAll(tags: Set<Long>) {
         _uiState.update { it.copy(allTags = tags) }
+    }
+
+    fun setSearchExcluded(tags: Set<Long>) {
+        _uiState.update { it.copy(excludedTags = tags) }
     }
 
     fun setSortMode(mode: SortMode) {

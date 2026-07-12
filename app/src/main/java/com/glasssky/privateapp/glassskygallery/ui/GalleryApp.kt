@@ -5,7 +5,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.MaterialTheme
@@ -23,6 +32,8 @@ import androidx.compose.ui.platform.LocalContext
 import com.glasssky.privateapp.glassskygallery.data.model.MediaItem
 import kotlinx.coroutines.delay
 
+private const val GALLERY_ROUTE_TRANSITION_DURATION_MS = 150
+
 @Composable
 fun GalleryApp(viewModel: GalleryViewModel) {
     val context = LocalContext.current
@@ -32,6 +43,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
     var pendingCompressedItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     val imagesListState = rememberLazyListState()
     val albumsGridState = rememberLazyGridState()
+    val albumListStates = remember { mutableMapOf<String, LazyListState>() }
     var imagesInitialPositionApplied by rememberSaveable { mutableStateOf(false) }
 
     val importMigrationLauncher = rememberLauncherForActivityResult(
@@ -76,7 +88,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
         }
     }
 
-    BackHandler(enabled = hasPermission && uiState.route !is Route.Home) {
+    BackHandler(enabled = hasPermission && uiState.route !is Route.Home && uiState.route !is Route.Detail) {
         viewModel.navigateBack()
     }
 
@@ -89,7 +101,48 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                 onGrant = { permissionLauncher.launch(requiredMediaPermissions()) },
             )
         } else {
-            when (val route = uiState.route) {
+            AnimatedContent(
+                targetState = uiState.route,
+                transitionSpec = {
+                    when {
+                        initialState is Route.Home && targetState is Route.Album -> {
+                            slideInHorizontally(
+                                animationSpec = tween(GALLERY_ROUTE_TRANSITION_DURATION_MS),
+                                initialOffsetX = { width -> width },
+                            ) togetherWith slideOutHorizontally(
+                                animationSpec = tween(GALLERY_ROUTE_TRANSITION_DURATION_MS),
+                                targetOffsetX = { width -> -width },
+                            )
+                        }
+
+                        initialState is Route.Album && targetState is Route.Home -> {
+                            slideInHorizontally(
+                                animationSpec = tween(GALLERY_ROUTE_TRANSITION_DURATION_MS),
+                                initialOffsetX = { width -> -width },
+                            ) togetherWith slideOutHorizontally(
+                                animationSpec = tween(GALLERY_ROUTE_TRANSITION_DURATION_MS),
+                                targetOffsetX = { width -> width },
+                            )
+                        }
+
+                        else -> EnterTransition.None togetherWith ExitTransition.None
+                    }
+                },
+                contentKey = { route ->
+                    when (route) {
+                        is Route.Home -> "home"
+                        is Route.Album -> listOf(
+                            "album",
+                            route.albumKey.orEmpty(),
+                            route.categoryKey.orEmpty(),
+                            route.title,
+                        ).joinToString("|")
+                        is Route.Detail -> "detail"
+                    }
+                },
+                label = "gallery-route-transition",
+            ) { route ->
+            when (route) {
                 is Route.Home -> HomeScreen(
                     modifier = Modifier,
                     uiState = uiState,
@@ -120,6 +173,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onUpdateColumns = viewModel::updateImageColumns,
                     onSearchAnyChange = viewModel::setSearchAny,
                     onSearchAllChange = viewModel::setSearchAll,
+                    onSearchExcludedChange = viewModel::setSearchExcluded,
                     onCategorySearchExpandedChange = viewModel::setCategorySearchExpanded,
                     onReplaceTags = viewModel::saveTags,
                     onAddTags = viewModel::addTags,
@@ -135,47 +189,166 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     albumsGridState = albumsGridState,
                     imagesInitialPositionApplied = imagesInitialPositionApplied,
                     onImagesInitialPositionApplied = { imagesInitialPositionApplied = true },
+                    detailReturnRequest = uiState.detailReturnRequest,
+                    onDetailReturnHandled = viewModel::consumeDetailReturnRequest,
+                    onPreviewBoundsChanged = viewModel::updateDetailPreviewBounds,
                     onReorderGroups = viewModel::reorderTagGroups,
                     onMoveAndReorderTag = viewModel::moveAndReorderTag,
                 )
 
-                is Route.Album -> AlbumScreen(
-                    modifier = Modifier,
-                    title = route.title,
-                    items = resolveAlbumItems(uiState.snapshot, route),
-                    snapshot = uiState.snapshot,
-                    sortMode = uiState.sortMode,
-                    editable = route.editable,
-                    onBack = viewModel::navigateBack,
-                    onRefresh = viewModel::refreshApp,
-                    onSetSortMode = viewModel::setSortMode,
-                    onOpenDetail = viewModel::openDetail,
-                    onUpdateColumns = viewModel::updateImageColumns,
-                    onReplaceTags = viewModel::saveTags,
-                    onAddTags = viewModel::addTags,
-                    onRemoveTags = viewModel::removeTags,
-                    onImport = viewModel::importMedia,
-                    onDeleteItems = viewModel::deleteMedia,
-                    onRenameAlbum = viewModel::renameAlbum,
-                    onCopyItems = viewModel::copyMedia,
-                    onCompressItems = { items ->
-                        viewModel.requestOperationStart("正在导出图片") {
-                            pendingCompressedItems = items
-                            compressSelectionLauncher.launch(default7zName("所选原图"))
-                        }
-                    },
-                    onSetAlbumCover = viewModel::setAlbumCover,
-                    onCreateTag = viewModel::createTag,
-                    onCreateTagGroup = viewModel::createTagGroup,
-                )
+                is Route.Album -> {
+                    val albumItems = resolveAlbumItems(uiState.snapshot, route)
+                    val stateKey = listOf(
+                        route.albumKey.orEmpty(),
+                        route.categoryKey.orEmpty(),
+                        route.title,
+                        uiState.sortMode.name,
+                    ).joinToString("|")
+                    val initialRow = (
+                        (albumItems.size + uiState.snapshot.imageGridColumns - 1) /
+                            uiState.snapshot.imageGridColumns - 1
+                        ).coerceAtLeast(0)
+                    val albumListState = albumListStates.getOrPut(stateKey) {
+                        LazyListState(firstVisibleItemIndex = initialRow)
+                    }
+                    AlbumScreen(
+                        modifier = Modifier,
+                        title = route.title,
+                        items = albumItems,
+                        snapshot = uiState.snapshot,
+                        sortMode = uiState.sortMode,
+                        editable = route.editable,
+                        listState = albumListState,
+                        onBack = viewModel::navigateBack,
+                        onRefresh = viewModel::refreshApp,
+                        onSetSortMode = viewModel::setSortMode,
+                        onOpenDetail = viewModel::openDetail,
+                        onUpdateColumns = viewModel::updateImageColumns,
+                        onReplaceTags = viewModel::saveTags,
+                        onAddTags = viewModel::addTags,
+                        onRemoveTags = viewModel::removeTags,
+                        onImport = viewModel::importMedia,
+                        onDeleteItems = viewModel::deleteMedia,
+                        onRenameAlbum = viewModel::renameAlbum,
+                        onCopyItems = viewModel::copyMedia,
+                        onCompressItems = { items ->
+                            viewModel.requestOperationStart("正在导出图片") {
+                                pendingCompressedItems = items
+                                compressSelectionLauncher.launch(default7zName("所选原图"))
+                            }
+                        },
+                        onSetAlbumCover = viewModel::setAlbumCover,
+                        onCreateTag = viewModel::createTag,
+                        onCreateTagGroup = viewModel::createTagGroup,
+                        detailReturnRequest = uiState.detailReturnRequest,
+                        onDetailReturnHandled = viewModel::consumeDetailReturnRequest,
+                        onPreviewBoundsChanged = viewModel::updateDetailPreviewBounds,
+                    )
+                }
 
-                is Route.Detail -> MediaDetailScreen(
-                    modifier = Modifier,
+                is Route.Detail -> Box(modifier = Modifier.fillMaxSize()) {
+                    when (val previewRoute = route.backRoute) {
+                        is Route.Home -> HomeScreen(
+                            modifier = Modifier.fillMaxSize(),
+                            uiState = uiState,
+                            currentTab = previewRoute.tab,
+                            onSwitchTab = viewModel::switchTab,
+                            onOpenAlbum = viewModel::openAlbum,
+                            onOpenCategory = viewModel::openCategory,
+                            onOpenSearchResults = viewModel::openSearchResults,
+                            onOpenDetail = viewModel::openDetail,
+                            onImport = viewModel::importMedia,
+                            onCompress = { items ->
+                                viewModel.requestOperationStart("正在导出图片") {
+                                    pendingCompressedItems = items
+                                    compressSelectionLauncher.launch(default7zName("所选原图"))
+                                }
+                            },
+                            onRefresh = viewModel::refreshApp,
+                            onImportMigration = {},
+                            onExportMigration = {},
+                            onUpdateColumns = viewModel::updateImageColumns,
+                            onSearchAnyChange = viewModel::setSearchAny,
+                            onSearchAllChange = viewModel::setSearchAll,
+                            onSearchExcludedChange = viewModel::setSearchExcluded,
+                            onCategorySearchExpandedChange = viewModel::setCategorySearchExpanded,
+                            onReplaceTags = viewModel::saveTags,
+                            onAddTags = viewModel::addTags,
+                            onRemoveTags = viewModel::removeTags,
+                            onCreateTag = viewModel::createTag,
+                            onCreateTagGroup = viewModel::createTagGroup,
+                            onRenameTag = viewModel::renameTag,
+                            onMoveTag = viewModel::moveTagToGroup,
+                            onDeleteTag = viewModel::deleteTag,
+                            onRenameGroup = viewModel::renameTagGroup,
+                            onDeleteGroup = viewModel::deleteTagGroup,
+                            imagesListState = imagesListState,
+                            albumsGridState = albumsGridState,
+                            imagesInitialPositionApplied = imagesInitialPositionApplied,
+                            onImagesInitialPositionApplied = { imagesInitialPositionApplied = true },
+                            detailReturnRequest = uiState.detailReturnRequest,
+                            onDetailReturnHandled = viewModel::consumeDetailReturnRequest,
+                            onPreviewBoundsChanged = viewModel::updateDetailPreviewBounds,
+                            onReorderGroups = viewModel::reorderTagGroups,
+                            onMoveAndReorderTag = viewModel::moveAndReorderTag,
+                        )
+
+                        is Route.Album -> {
+                            val albumItems = resolveAlbumItems(uiState.snapshot, previewRoute)
+                            val stateKey = listOf(
+                                previewRoute.albumKey.orEmpty(),
+                                previewRoute.categoryKey.orEmpty(),
+                                previewRoute.title,
+                                uiState.sortMode.name,
+                            ).joinToString("|")
+                            val initialRow = (
+                                (albumItems.size + uiState.snapshot.imageGridColumns - 1) /
+                                    uiState.snapshot.imageGridColumns - 1
+                                ).coerceAtLeast(0)
+                            val albumListState = albumListStates.getOrPut(stateKey) {
+                                LazyListState(firstVisibleItemIndex = initialRow)
+                            }
+                            AlbumScreen(
+                                modifier = Modifier.fillMaxSize(),
+                                title = previewRoute.title,
+                                items = albumItems,
+                                snapshot = uiState.snapshot,
+                                sortMode = uiState.sortMode,
+                                editable = previewRoute.editable,
+                                listState = albumListState,
+                                onBack = {},
+                                onRefresh = viewModel::refreshApp,
+                                onSetSortMode = viewModel::setSortMode,
+                                onOpenDetail = viewModel::openDetail,
+                                onUpdateColumns = viewModel::updateImageColumns,
+                                onReplaceTags = viewModel::saveTags,
+                                onAddTags = viewModel::addTags,
+                                onRemoveTags = viewModel::removeTags,
+                                onImport = viewModel::importMedia,
+                                onDeleteItems = viewModel::deleteMedia,
+                                onRenameAlbum = viewModel::renameAlbum,
+                                onCopyItems = viewModel::copyMedia,
+                                onCompressItems = {},
+                                onSetAlbumCover = viewModel::setAlbumCover,
+                                onCreateTag = viewModel::createTag,
+                                onCreateTagGroup = viewModel::createTagGroup,
+                                detailReturnRequest = uiState.detailReturnRequest,
+                                onDetailReturnHandled = viewModel::consumeDetailReturnRequest,
+                                onPreviewBoundsChanged = viewModel::updateDetailPreviewBounds,
+                            )
+                        }
+
+                        is Route.Detail -> Unit
+                    }
+                    MediaDetailScreen(
+                    modifier = Modifier.fillMaxSize(),
                     title = route.title,
                     items = route.items,
                     startIndex = route.startIndex,
                     editable = route.editable,
                     allowImport = route.allowImport,
+                    selectionIds = route.selectedIds,
+                    previewBounds = route.previewBounds,
                     snapshot = uiState.snapshot,
                     detailInfo = detailInfo,
                     onBack = viewModel::navigateBack,
@@ -187,7 +360,11 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onLoadDetails = viewModel::loadDetails,
                     onCreateTag = viewModel::createTag,
                     onCreateTagGroup = viewModel::createTagGroup,
+                    onCurrentIndexChange = viewModel::updateDetailCurrentIndex,
+                    onSelectionIdsChange = viewModel::updateDetailSelection,
                 )
+                }
+            }
             }
         }
 

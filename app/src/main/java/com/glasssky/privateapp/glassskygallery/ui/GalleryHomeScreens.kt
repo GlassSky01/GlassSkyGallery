@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -55,7 +56,7 @@ fun HomeScreen(
     onOpenAlbum: (AlbumSummary) -> Unit,
     onOpenCategory: (CategorySummary) -> Unit,
     onOpenSearchResults: (List<MediaItem>, String) -> Unit,
-    onOpenDetail: (List<MediaItem>, Int, String) -> Unit,
+    onOpenDetail: (List<MediaItem>, Int, String, Set<Long>?, Map<Long, Rect>) -> Unit,
     onImport: (List<MediaItem>, Set<Long>) -> Unit,
     onCompress: (List<MediaItem>) -> Unit,
     onRefresh: () -> Unit,
@@ -64,6 +65,7 @@ fun HomeScreen(
     onUpdateColumns: (Int) -> Unit,
     onSearchAnyChange: (Set<Long>) -> Unit,
     onSearchAllChange: (Set<Long>) -> Unit,
+    onSearchExcludedChange: (Set<Long>) -> Unit,
     onCategorySearchExpandedChange: (Boolean) -> Unit,
     onReplaceTags: (List<Long>, Set<Long>) -> Unit,
     onAddTags: (List<Long>, Set<Long>) -> Unit,
@@ -79,16 +81,28 @@ fun HomeScreen(
     albumsGridState: LazyGridState,
     imagesInitialPositionApplied: Boolean,
     onImagesInitialPositionApplied: () -> Unit,
+    detailReturnRequest: DetailReturnRequest?,
+    onDetailReturnHandled: () -> Unit,
+    onPreviewBoundsChanged: (Long, Rect) -> Unit,
     onReorderGroups: (List<Long>) -> Unit,
     onMoveAndReorderTag: (Long, Long, List<Long>) -> Unit,
 ) {
     var imageSelectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedImageIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
+    val displayedImageSelectionMode = detailReturnRequest?.selectedIds != null || imageSelectionMode
+    val displayedSelectedImageIds = detailReturnRequest?.selectedIds ?: selectedImageIds
     val categoriesScrollState = rememberScrollState()
     val deviceMediaIds = remember(uiState.snapshot.deviceMedia) {
         uiState.snapshot.deviceMedia.mapTo(linkedSetOf()) { it.id }
     }
-    val showImageSelection = currentTab == BottomTab.Images && imageSelectionMode
+    val showImageSelection = currentTab == BottomTab.Images && displayedImageSelectionMode
+
+    LaunchedEffect(detailReturnRequest, currentTab) {
+        if (currentTab == BottomTab.Images && detailReturnRequest != null) {
+            imageSelectionMode = detailReturnRequest.selectedIds != null
+            selectedImageIds = detailReturnRequest.selectedIds.orEmpty()
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -96,7 +110,7 @@ fun HomeScreen(
         topBar = {
             if (showImageSelection) {
                 SelectionTopBar(
-                    selectedCount = selectedImageIds.size,
+                    selectedCount = displayedSelectedImageIds.size,
                     totalCount = deviceMediaIds.size,
                     onCancel = {
                         imageSelectionMode = false
@@ -104,7 +118,7 @@ fun HomeScreen(
                     },
                     onSelectAll = {
                         selectedImageIds = if (
-                            selectedImageIds.size == deviceMediaIds.size && deviceMediaIds.isNotEmpty()
+                            displayedSelectedImageIds.size == deviceMediaIds.size && deviceMediaIds.isNotEmpty()
                         ) {
                             emptySet()
                         } else {
@@ -145,8 +159,8 @@ fun HomeScreen(
                 onOpenDetail = onOpenDetail,
                 onImport = onImport,
                 onCompress = onCompress,
-                selectionMode = imageSelectionMode,
-                selectedIds = selectedImageIds,
+                selectionMode = displayedImageSelectionMode,
+                selectedIds = displayedSelectedImageIds,
                 onSelectionModeChange = { imageSelectionMode = it },
                 onSelectedIdsChange = { selectedImageIds = it },
                 onUpdateColumns = onUpdateColumns,
@@ -155,6 +169,9 @@ fun HomeScreen(
                 listState = imagesListState,
                 initialPositionApplied = imagesInitialPositionApplied,
                 onInitialPositionApplied = onImagesInitialPositionApplied,
+                focusMediaId = detailReturnRequest?.mediaId,
+                onFocusMediaHandled = onDetailReturnHandled,
+                onPreviewBoundsChanged = onPreviewBoundsChanged,
             )
 
             BottomTab.Albums -> AlbumsScreen(
@@ -169,8 +186,10 @@ fun HomeScreen(
                 snapshot = uiState.snapshot,
                 anyTags = uiState.anyTags,
                 allTags = uiState.allTags,
+                excludedTags = uiState.excludedTags,
                 onAnyTagsChange = onSearchAnyChange,
                 onAllTagsChange = onSearchAllChange,
+                onExcludedTagsChange = onSearchExcludedChange,
                 onOpenCategory = onOpenCategory,
                 onOpenSearchResults = onOpenSearchResults,
                 onReplaceTags = onReplaceTags,
@@ -197,7 +216,7 @@ fun HomeScreen(
 fun ImagesScreen(
     modifier: Modifier,
     snapshot: LibrarySnapshot,
-    onOpenDetail: (List<MediaItem>, Int, String) -> Unit,
+    onOpenDetail: (List<MediaItem>, Int, String, Set<Long>?, Map<Long, Rect>) -> Unit,
     onImport: (List<MediaItem>, Set<Long>) -> Unit,
     onUpdateColumns: (Int) -> Unit,
     onCreateTag: (String, Long, (Result<Long>) -> Unit) -> Unit,
@@ -248,14 +267,14 @@ fun ImagesScreen(
                     selectedIds = emptySet(),
                     showSelectionControls = false,
                     gap = 1.dp,
-                    onClick = { item ->
+                    onClick = { item, bounds ->
                         val index = items.indexOf(item)
                         if (index >= 0) {
-                            onOpenDetail(items, index, "图片")
+                            onOpenDetail(items, index, "图片", null, mapOf(item.id to bounds))
                         }
                     },
                     onLongClick = {},
-                    onExpand = {},
+                    onExpand = { _, _ -> },
                     onToggleSelected = {},
                 )
             }
@@ -310,8 +329,10 @@ fun CategoriesScreen(
     snapshot: LibrarySnapshot,
     anyTags: Set<Long>,
     allTags: Set<Long>,
+    excludedTags: Set<Long>,
     onAnyTagsChange: (Set<Long>) -> Unit,
     onAllTagsChange: (Set<Long>) -> Unit,
+    onExcludedTagsChange: (Set<Long>) -> Unit,
     onOpenCategory: (CategorySummary) -> Unit,
     onOpenSearchResults: (List<MediaItem>, String) -> Unit,
     onReplaceTags: (List<Long>, Set<Long>) -> Unit,
@@ -332,9 +353,12 @@ fun CategoriesScreen(
 ) {
     var anyDialog by rememberSaveable { mutableStateOf(false) }
     var allDialog by rememberSaveable { mutableStateOf(false) }
+    var excludedDialog by rememberSaveable { mutableStateOf(false) }
     var managementDialog by rememberSaveable { mutableStateOf(false) }
 
-    val results = remember(snapshot, anyTags, allTags) { snapshot.search(anyTags, allTags) }
+    val results = remember(snapshot, anyTags, allTags, excludedTags) {
+        snapshot.search(anyTags, allTags, excludedTags)
+    }
     val categories = remember(snapshot) { snapshot.categories() }
     val primaryCategories = remember(categories) {
         categories.filter { it.isAllMedia || it.isUncategorized }
@@ -355,11 +379,13 @@ fun CategoriesScreen(
             snapshot = snapshot,
             anyTags = anyTags,
             allTags = allTags,
+            excludedTags = excludedTags,
             resultCount = results.size,
             expanded = searchExpanded,
             onToggleExpanded = { onSearchExpandedChange(!searchExpanded) },
             onOpenAnyPicker = { anyDialog = true },
             onOpenAllPicker = { allDialog = true },
+            onOpenExcludedPicker = { excludedDialog = true },
             onViewResults = { onOpenSearchResults(results, "标签查看") },
         )
 
@@ -416,6 +442,21 @@ fun CategoriesScreen(
             onSave = {
                 onAllTagsChange(it)
                 allDialog = false
+            },
+            onCreateTag = onCreateTag,
+            onCreateTagGroup = onCreateTagGroup,
+        )
+    }
+
+    if (excludedDialog) {
+        TagPickerDialog(
+            title = "排除",
+            snapshot = snapshot,
+            initialSelected = excludedTags,
+            onDismiss = { excludedDialog = false },
+            onSave = {
+                onExcludedTagsChange(it)
+                excludedDialog = false
             },
             onCreateTag = onCreateTag,
             onCreateTagGroup = onCreateTagGroup,

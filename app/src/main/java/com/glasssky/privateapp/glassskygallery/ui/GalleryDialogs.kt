@@ -6,6 +6,8 @@
 
 package com.glasssky.privateapp.glassskygallery.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -65,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -74,6 +78,9 @@ import com.glasssky.privateapp.glassskygallery.data.db.TagGroupEntity
 import com.glasssky.privateapp.glassskygallery.data.model.LibrarySnapshot
 import com.glasssky.privateapp.glassskygallery.data.model.MediaItem
 import com.glasssky.privateapp.glassskygallery.data.model.TagGroupSection
+
+private const val TAG_ACTION_FEEDBACK_DURATION_MS = 1000
+private val TagActionFeedbackStartColor = Color(0xFF000000)
 
 @Composable
 fun TagPickerDialog(
@@ -284,6 +291,8 @@ fun TagManagementDialog(
     var createGroup by rememberSaveable { mutableStateOf(false) }
     var createTagGroupId by rememberSaveable { mutableStateOf<Long?>(null) }
     var collapsedGroupIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
+    var feedbackKey by remember { mutableStateOf<String?>(null) }
+    var feedbackToken by remember { mutableIntStateOf(0) }
     var groups by remember { mutableStateOf(snapshot.tagGroups.sortedWith(compareBy<TagGroupEntity> { it.sortOrder }.thenBy { it.id })) }
     var tags by remember { mutableStateOf(snapshot.tags.sortedWith(compareBy<TagEntity> { it.sortOrder }.thenBy { it.id })) }
     LaunchedEffect(snapshot.tagGroups) {
@@ -314,6 +323,7 @@ fun TagManagementDialog(
                         TagManagementGroupRow(
                             group = group,
                             collapsed = group.id in collapsedGroupIds,
+                            feedbackToken = feedbackToken.takeIf { feedbackKey == "group-${group.id}" } ?: 0,
                             onClick = { target = TagManagementTarget.Group(group) },
                             onToggle = {
                                 collapsedGroupIds = if (group.id in collapsedGroupIds) {
@@ -331,6 +341,7 @@ fun TagManagementDialog(
                                     snapshot.tagsOf(it.id).any { item -> item.id == tag.id }
                                 },
                                 count = snapshot.tagUsageCount(tag.id),
+                                feedbackToken = feedbackToken.takeIf { feedbackKey == "tag-${tag.id}" } ?: 0,
                                 onClick = { target = TagManagementTarget.Tag(tag) },
                             )
                         }
@@ -356,6 +367,8 @@ fun TagManagementDialog(
                     reordered.add(index - 1, moved)
                     groups = reordered
                     onReorderGroups(reordered.map { it.id })
+                    feedbackKey = "group-${currentTarget.group.id}"
+                    feedbackToken++
                 })
                 add("重命名" to { renameTarget = currentTarget })
                 if (!currentTarget.group.isDefault) add("删除" to { deleteTarget = currentTarget })
@@ -375,6 +388,8 @@ fun TagManagementDialog(
                     reordered.add(index - 1, moved)
                     tags = tags.filterNot { it.groupId == currentTarget.tag.groupId } + reordered
                     onMoveAndReorderTag(currentTarget.tag.id, currentTarget.tag.groupId, reordered.map { it.id })
+                    feedbackKey = "tag-${currentTarget.tag.id}"
+                    feedbackToken++
                 })
                 add("重命名" to { renameTarget = currentTarget })
                 add("修改组" to { moveTarget = currentTarget.tag })
@@ -413,12 +428,22 @@ fun TagManagementDialog(
         is TagManagementTarget.Group -> NameInputDialog(
             title = "重命名标签组", hint = "输入新的标签组名称", confirmText = "保存",
             initialValue = currentRename.group.name, onDismiss = { renameTarget = null },
-            onConfirm = { onRenameGroup(currentRename.group.id, it); renameTarget = null },
+            onConfirm = {
+                onRenameGroup(currentRename.group.id, it)
+                feedbackKey = "group-${currentRename.group.id}"
+                feedbackToken++
+                renameTarget = null
+            },
         )
         is TagManagementTarget.Tag -> NameInputDialog(
             title = "重命名标签", hint = "输入新的标签名称", confirmText = "保存",
             initialValue = currentRename.tag.name, onDismiss = { renameTarget = null },
-            onConfirm = { onRenameTag(currentRename.tag.id, it); renameTarget = null },
+            onConfirm = {
+                onRenameTag(currentRename.tag.id, it)
+                feedbackKey = "tag-${currentRename.tag.id}"
+                feedbackToken++
+                renameTarget = null
+            },
         )
         null -> Unit
     }
@@ -427,7 +452,12 @@ fun TagManagementDialog(
             tag = tag,
             groups = groups,
             onDismiss = { moveTarget = null },
-            onMove = { groupId -> onMoveTag(tag.id, groupId); moveTarget = null },
+            onMove = { groupId ->
+                onMoveTag(tag.id, groupId)
+                feedbackKey = "tag-${tag.id}"
+                feedbackToken++
+                moveTarget = null
+            },
         )
     }
     if (createGroup) {
@@ -494,14 +524,23 @@ private fun CreateTagRow(onClick: () -> Unit) {
 fun TagManagementGroupRow(
     group: TagGroupEntity,
     collapsed: Boolean,
+    feedbackToken: Int,
     onClick: () -> Unit,
     onToggle: () -> Unit,
 ) {
+    val borderProgress = remember { Animatable(0f) }
+    LaunchedEffect(feedbackToken) {
+        if (feedbackToken > 0) {
+            borderProgress.snapTo(1f)
+            borderProgress.animateTo(0f, animationSpec = tween(TAG_ACTION_FEEDBACK_DURATION_MS))
+        }
+    }
+    val borderColor = lerp(Color(0xFFC0C0C0), TagActionFeedbackStartColor, borderProgress.value)
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, Color(0xFFC0C0C0)),
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 12.dp, end = 4.dp),
@@ -520,13 +559,23 @@ fun TagManagementTagRow(
     tag: TagEntity,
     cover: MediaItem?,
     count: Int,
+    feedbackToken: Int,
     onClick: () -> Unit,
 ) {
+    val originalBorderColor = MaterialTheme.colorScheme.outline
+    val borderProgress = remember { Animatable(0f) }
+    LaunchedEffect(feedbackToken) {
+        if (feedbackToken > 0) {
+            borderProgress.snapTo(1f)
+            borderProgress.animateTo(0f, animationSpec = tween(TAG_ACTION_FEEDBACK_DURATION_MS))
+        }
+    }
+    val borderColor = lerp(originalBorderColor, TagActionFeedbackStartColor, borderProgress.value)
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),

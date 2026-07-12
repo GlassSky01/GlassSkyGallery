@@ -42,13 +42,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -165,10 +170,11 @@ fun MediaRow(
     selectedIds: Set<Long>,
     showSelectionControls: Boolean,
     gap: Dp,
-    onClick: (MediaItem) -> Unit,
+    onClick: (MediaItem, Rect) -> Unit,
     onLongClick: (MediaItem) -> Unit,
-    onExpand: (MediaItem) -> Unit,
+    onExpand: (MediaItem, Rect) -> Unit,
     onToggleSelected: (MediaItem) -> Unit,
+    onBoundsChanged: (MediaItem, Rect) -> Unit = { _, _ -> },
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -188,10 +194,11 @@ fun MediaRow(
                         item = item,
                         selected = selectedIds.contains(item.id),
                         showSelectionControls = showSelectionControls,
-                        onClick = { onClick(item) },
+                        onClick = { bounds -> onClick(item, bounds) },
                         onLongClick = { onLongClick(item) },
-                        onExpand = { onExpand(item) },
+                        onExpand = { bounds -> onExpand(item, bounds) },
                         onToggleSelected = { onToggleSelected(item) },
+                        onBoundsChanged = { bounds -> onBoundsChanged(item, bounds) },
                     )
                 }
             }
@@ -204,16 +211,22 @@ fun MediaGridCell(
     item: MediaItem,
     selected: Boolean,
     showSelectionControls: Boolean,
-    onClick: () -> Unit,
+    onClick: (Rect) -> Unit,
     onLongClick: () -> Unit,
-    onExpand: () -> Unit,
+    onExpand: (Rect) -> Unit,
     onToggleSelected: () -> Unit,
+    onBoundsChanged: (Rect) -> Unit = {},
 ) {
+    var bounds by remember { mutableStateOf(Rect.Zero) }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .onGloballyPositioned {
+                bounds = it.boundsInRoot()
+                onBoundsChanged(bounds)
+            }
+            .combinedClickable(onClick = { onClick(bounds) }, onLongClick = onLongClick),
     ) {
         MediaThumbnail(
             item = item,
@@ -241,7 +254,7 @@ fun MediaGridCell(
                     .align(Alignment.TopStart)
                     .clip(RoundedCornerShape(bottomEnd = 8.dp))
                     .background(Color(0x66000000))
-                    .clickable(onClick = onExpand)
+                    .clickable { onExpand(bounds) }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             ) {
                 Icon(
@@ -274,9 +287,9 @@ fun ImportGridCell(
         item = item,
         selected = selected,
         showSelectionControls = true,
-        onClick = onToggleSelected,
+        onClick = { onToggleSelected() },
         onLongClick = onToggleSelected,
-        onExpand = onExpand,
+        onExpand = { onExpand() },
         onToggleSelected = onToggleSelected,
     )
 }
