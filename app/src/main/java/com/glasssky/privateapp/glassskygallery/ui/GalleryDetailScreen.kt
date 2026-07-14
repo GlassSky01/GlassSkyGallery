@@ -88,13 +88,17 @@ import com.glasssky.privateapp.glassskygallery.data.model.MediaKind
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-
-private const val DETAIL_SHARED_TRANSITION_DURATION_MS = 150
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+//大图媒体转场
+private const val DETAIL_MEDIA_TRANSITION_DURATION_MS = 100
+//操作栏淡入淡出
+private const val DETAIL_CHROME_ANIMATION_DURATION_MS = 300
 
 @Composable
 fun MediaDetailScreen(
     modifier: Modifier,
-    title: String,
     items: List<MediaItem>,
     startIndex: Int,
     editable: Boolean,
@@ -102,13 +106,14 @@ fun MediaDetailScreen(
     selectionIds: Set<Long>?,
     previewBounds: Map<Long, Rect>,
     snapshot: LibrarySnapshot,
-    detailInfo: Map<String, String>,
+    detailInfo: DetailInfoState,
     onBack: () -> Unit,
     onSaveTags: (List<Long>, Set<Long>) -> Unit,
     onImport: (MediaItem, Set<Long>) -> Unit,
-    onDeleteItem: (MediaItem) -> Unit,
+    onDeleteItem: (MediaItem, (Boolean) -> Unit) -> Unit,
+    onDeleteCommitted: (Long, Long?) -> Unit,
     onRenameItem: (MediaItem, String) -> Unit,
-    onCopyItem: (MediaItem, String) -> Unit,
+    onCopyItem: (MediaItem, String, MediaCopyMode) -> Unit,
     onLoadDetails: (MediaItem) -> Unit,
     onCreateTag: (String, Long, (Result<Long>) -> Unit) -> Unit,
     onCreateTagGroup: (String, (Result<Long>) -> Unit) -> Unit,
@@ -133,6 +138,7 @@ fun MediaDetailScreen(
     val currentPage = pagerState.currentPage.coerceIn(0, detailItems.lastIndex)
     val settledPage = pagerState.settledPage.coerceIn(0, detailItems.lastIndex)
     val currentItem = detailItems[currentPage]
+    val currentDetailInfo = detailInfo.values.takeIf { detailInfo.mediaId == currentItem.id }.orEmpty()
     val currentTags = remember(snapshot, currentItem.id) {
         snapshot.tagsOf(currentItem.id).map { it.id }.toSet()
     }
@@ -141,6 +147,7 @@ fun MediaDetailScreen(
     var showTagDialog by rememberSaveable { mutableStateOf(false) }
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
     var showCopySheet by rememberSaveable { mutableStateOf(false) }
+    var copyMode by rememberSaveable { mutableStateOf(MediaCopyMode.Deep) }
     var showInfoDialog by rememberSaveable { mutableStateOf(false) }
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
@@ -188,7 +195,7 @@ fun MediaDetailScreen(
         detailScope.launch {
             transitionProgress.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(DETAIL_SHARED_TRANSITION_DURATION_MS),
+                animationSpec = tween(DETAIL_MEDIA_TRANSITION_DURATION_MS),
             )
             onBack()
         }
@@ -203,7 +210,7 @@ fun MediaDetailScreen(
             } else {
                 transitionProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(DETAIL_SHARED_TRANSITION_DURATION_MS),
+                    animationSpec = tween(DETAIL_MEDIA_TRANSITION_DURATION_MS),
                 )
             }
         }
@@ -241,6 +248,7 @@ fun MediaDetailScreen(
         ) {
             HorizontalPager(
                 state = pagerState,
+                key = { page -> detailItems[page].id },
                 modifier = Modifier.fillMaxSize(),
                 userScrollEnabled = pagerScrollEnabled,
                 flingBehavior = PagerDefaults.flingBehavior(
@@ -291,8 +299,8 @@ fun MediaDetailScreen(
                 .height(unit + statusBarHeight)
                 .align(Alignment.TopCenter)
                 .zIndex(1f),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(animationSpec = tween(DETAIL_CHROME_ANIMATION_DURATION_MS)),
+            exit = fadeOut(animationSpec = tween(DETAIL_CHROME_ANIMATION_DURATION_MS)),
         ) {
             Box(
                 modifier = Modifier
@@ -304,7 +312,8 @@ fun MediaDetailScreen(
                         .fillMaxSize()
                         .statusBarsPadding()
                         .padding(bottom = 4.dp),
-                    timestamp = detailInfo["保存时间"] ?: title,
+                    timestamp = currentDetailInfo["保存时间"]
+                        ?: formatDetailTimestamp(currentItem.savedTimestamp),
                     onBack = ::requestBack,
                     selected = selectionIds?.let { currentItem.id in it },
                     onToggleSelected = selectionIds?.let { selectedIds ->
@@ -314,14 +323,14 @@ fun MediaDetailScreen(
             }
         }
         AnimatedVisibility(
-            visible = chromeVisible && selectionIds == null,
+            visible = chromeVisible,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(unit * 2f)
                 .align(Alignment.BottomCenter)
                 .zIndex(1f),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(animationSpec = tween(DETAIL_CHROME_ANIMATION_DURATION_MS)),
+            exit = fadeOut(animationSpec = tween(DETAIL_CHROME_ANIMATION_DURATION_MS)),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                     Box(modifier = Modifier.height(unit)) {
@@ -343,7 +352,14 @@ fun MediaDetailScreen(
                                 onImport = { showImportDialog = true },
                                 onTag = { showTagDialog = true },
                                 onDelete = { showDeleteDialog = true },
-                                onCopy = { showCopySheet = true },
+                                onShallowCopy = {
+                                    copyMode = MediaCopyMode.Shallow
+                                    showCopySheet = true
+                                },
+                                onDeepCopy = {
+                                    copyMode = MediaCopyMode.Deep
+                                    showCopySheet = true
+                                },
                                 onRename = { showRenameDialog = true },
                                 onInfo = { showInfoDialog = true },
                             )
@@ -426,17 +442,21 @@ fun MediaDetailScreen(
     }
     if (showCopySheet) {
         CopyToAlbumSheet(
+            title = when (copyMode) {
+                MediaCopyMode.Shallow -> "浅拷贝到图集"
+                MediaCopyMode.Deep -> "深拷贝到图集"
+            },
             snapshot = snapshot,
             onDismiss = { showCopySheet = false },
             onCopyToAlbum = { albumName ->
-                onCopyItem(currentItem, albumName)
+                onCopyItem(currentItem, albumName, copyMode)
                 showCopySheet = false
             },
         )
     }
     if (showInfoDialog) {
         InfoDialog(
-            info = detailInfo,
+            info = currentDetailInfo,
             onDismiss = { showInfoDialog = false },
         )
     }
@@ -447,14 +467,21 @@ fun MediaDetailScreen(
             confirmText = "删除",
             onDismiss = { showDeleteDialog = false },
             onConfirm = {
-                val currentIndex = currentPage
-                onDeleteItem(currentItem)
-                detailItems.removeAt(currentIndex)
+                val deletedItem = currentItem
                 showDeleteDialog = false
-                if (detailItems.isEmpty()) {
-                    onBack()
-                } else {
-                    pendingPageAfterDelete = currentIndex.coerceAtMost(detailItems.lastIndex)
+                onDeleteItem(deletedItem) { deleted ->
+                    if (!deleted) return@onDeleteItem
+                    val deletedIndex = detailItems.indexOfFirst { it.id == deletedItem.id }
+                    if (deletedIndex < 0) return@onDeleteItem
+                    detailItems.removeAt(deletedIndex)
+                    val replacementIndex = deletedIndex.coerceAtMost(detailItems.lastIndex)
+                    val replacementId = detailItems.getOrNull(replacementIndex)?.id
+                    onDeleteCommitted(deletedItem.id, replacementId)
+                    if (detailItems.isEmpty()) {
+                        onBack()
+                    } else {
+                        pendingPageAfterDelete = replacementIndex
+                    }
                 }
             },
         )
@@ -510,6 +537,11 @@ private fun fittedImageBounds(container: Rect, item: MediaItem): Rect {
     val left = container.left + (container.width - width) / 2f
     val top = container.top + (container.height - height) / 2f
     return Rect(left, top, left + width, top + height)
+}
+
+private fun formatDetailTimestamp(value: Long): String {
+    if (value <= 0L) return "未知"
+    return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(value))
 }
 
 private fun interpolateRect(start: Rect, end: Rect, progress: Float): Rect = Rect(

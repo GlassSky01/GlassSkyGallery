@@ -2,6 +2,7 @@ package com.glasssky.privateapp.glassskygallery.ui
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -91,9 +92,7 @@ fun Modifier.albumRangeSelectionGesture(
     onSelectionModeChange: (Boolean) -> Unit,
     onSelectedIdsChange: (Set<Long>) -> Unit,
 ): Modifier = composed {
-    if (!editable || items.isEmpty() || columns <= 0) {
-        return@composed this
-    }
+    if (!editable || items.isEmpty() || columns <= 0) return@composed this
 
     val currentEditable by rememberUpdatedState(editable)
     val currentSelectionMode by rememberUpdatedState(selectionMode)
@@ -109,21 +108,108 @@ fun Modifier.albumRangeSelectionGesture(
         awaitEachGesture {
             val itemsSnapshot = currentItems
             if (!currentEditable || itemsSnapshot.isEmpty()) return@awaitEachGesture
+            val firstDown = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val columnCount = currentColumns
+            val listWidth = size.width.toFloat()
+            val startIndex = resolveAlbumGridIndex(
+                firstDown.position,
+                listWidth,
+                columnCount,
+                gapPx,
+                listState,
+                itemsSnapshot.size,
+                currentItemStartIndexForVisibleItem,
+            ) ?: return@awaitEachGesture
+            val baseSelection = if (currentSelectionMode) currentSelectedIds else emptySet()
+            val selecting = itemsSnapshot[startIndex].id !in baseSelection
+            val rangeStart = awaitRangeSelectionStart(
+                firstDown,
+                startIndex,
+                currentSelectionMode,
+                listWidth,
+                columnCount,
+                gapPx,
+                listState,
+                itemsSnapshot.size,
+                currentItemStartIndexForVisibleItem,
+            ) ?: return@awaitEachGesture
+            currentOnSelectionModeChange(true)
+            currentOnSelectedIdsChange(
+                applyRangeSelection(
+                    baseSelection,
+                    mediaIdsInRange(itemsSnapshot, startIndex, rangeStart.currentIndex),
+                    selecting,
+                ),
+            )
+            var lastIndex = rangeStart.currentIndex
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == firstDown.id } ?: break
+                if (!change.pressed) break
+                event.changes.filter { it.pressed }.forEach { it.consume() }
+                val autoScrollDelta = calculateAutoScrollDelta(change.position.y, size.height.toFloat())
+                if (autoScrollDelta != 0f) currentOnAutoScroll(autoScrollDelta)
+                val currentIndex = resolveAlbumGridIndex(
+                    change.position,
+                    listWidth,
+                    columnCount,
+                    gapPx,
+                    listState,
+                    itemsSnapshot.size,
+                    currentItemStartIndexForVisibleItem,
+                ) ?: continue
+                if (currentIndex != lastIndex) {
+                    currentOnSelectedIdsChange(
+                        applyRangeSelection(
+                            baseSelection,
+                            mediaIdsInRange(itemsSnapshot, startIndex, currentIndex),
+                            selecting,
+                        ),
+                    )
+                    lastIndex = currentIndex
+                }
+            }
+        }
+    }
+}
+
+fun Modifier.albumRangeSelectionGesture(
+    editable: Boolean,
+    selectionMode: Boolean,
+    items: List<MediaItem>,
+    columns: Int,
+    gapPx: Float,
+    gridState: LazyGridState,
+    selectedIds: Set<Long>,
+    onAutoScroll: (Float) -> Unit = {},
+    onSelectionModeChange: (Boolean) -> Unit,
+    onSelectedIdsChange: (Set<Long>) -> Unit,
+): Modifier = composed {
+    if (!editable || items.isEmpty() || columns <= 0) {
+        return@composed this
+    }
+
+    val currentEditable by rememberUpdatedState(editable)
+    val currentSelectionMode by rememberUpdatedState(selectionMode)
+    val currentItems by rememberUpdatedState(items)
+    val currentSelectedIds by rememberUpdatedState(selectedIds)
+    val currentOnAutoScroll by rememberUpdatedState(onAutoScroll)
+    val currentOnSelectionModeChange by rememberUpdatedState(onSelectionModeChange)
+    val currentOnSelectedIdsChange by rememberUpdatedState(onSelectedIdsChange)
+
+    pointerInput(gridState, gapPx) {
+        awaitEachGesture {
+            val itemsSnapshot = currentItems
+            if (!currentEditable || itemsSnapshot.isEmpty()) return@awaitEachGesture
 
             val firstDown = awaitFirstDown(
                 requireUnconsumed = false,
                 pass = PointerEventPass.Initial,
             )
-            val columnCount = currentColumns
-            val listWidth = size.width.toFloat()
             val startIndex = resolveAlbumGridIndex(
                 position = firstDown.position,
-                listWidth = listWidth,
-                rowCount = columnCount,
-                gapPx = gapPx,
-                listState = listState,
+                gridState = gridState,
                 itemCount = itemsSnapshot.size,
-                itemStartIndexForVisibleItem = currentItemStartIndexForVisibleItem,
             ) ?: return@awaitEachGesture
 
             val baseSelection = if (currentSelectionMode) currentSelectedIds else emptySet()
@@ -132,12 +218,8 @@ fun Modifier.albumRangeSelectionGesture(
                 firstDown = firstDown,
                 startIndex = startIndex,
                 selectionMode = currentSelectionMode,
-                listWidth = listWidth,
-                rowCount = columnCount,
-                gapPx = gapPx,
-                listState = listState,
+                gridState = gridState,
                 itemCount = itemsSnapshot.size,
-                itemStartIndexForVisibleItem = currentItemStartIndexForVisibleItem,
             ) ?: return@awaitEachGesture
 
             currentOnSelectionModeChange(true)
@@ -169,12 +251,8 @@ fun Modifier.albumRangeSelectionGesture(
                 }
                 val currentIndex = resolveAlbumGridIndex(
                     position = change.position,
-                    listWidth = listWidth,
-                    rowCount = columnCount,
-                    gapPx = gapPx,
-                    listState = listState,
+                    gridState = gridState,
                     itemCount = itemsSnapshot.size,
-                    itemStartIndexForVisibleItem = currentItemStartIndexForVisibleItem,
                 ) ?: continue
 
                 if (currentIndex != lastIndex) {
@@ -248,6 +326,48 @@ private suspend fun AwaitPointerEventScope.awaitRangeSelectionStart(
     val touchSlop = viewConfiguration.touchSlop
     val longPressDeadline = firstDown.uptimeMillis + viewConfiguration.longPressTimeoutMillis.toLong()
     var armed = false
+    while (true) {
+        val event = awaitPointerEvent(PointerEventPass.Initial)
+        if (event.changes.count { it.pressed } > 1) return null
+        val change = event.changes.firstOrNull { it.id == firstDown.id } ?: return null
+        if (!change.pressed) return null
+        val delta = change.position - firstDown.position
+        if (!armed) {
+            if (selectionMode && isHorizontalRangeSelectionStart(delta, touchSlop)) {
+                armed = true
+            } else if (change.uptimeMillis >= longPressDeadline) {
+                armed = true
+            } else if (delta.getDistance() > touchSlop) {
+                return null
+            }
+        }
+        if (armed) {
+            event.changes.filter { it.pressed }.forEach { it.consume() }
+            val currentIndex = resolveAlbumGridIndex(
+                change.position,
+                listWidth,
+                rowCount,
+                gapPx,
+                listState,
+                itemCount,
+                itemStartIndexForVisibleItem,
+            ) ?: continue
+            if (!selectionMode) return RangeSelectionStart(startIndex)
+            if (currentIndex != startIndex) return RangeSelectionStart(currentIndex)
+        }
+    }
+}
+
+private suspend fun AwaitPointerEventScope.awaitRangeSelectionStart(
+    firstDown: PointerInputChange,
+    startIndex: Int,
+    selectionMode: Boolean,
+    gridState: LazyGridState,
+    itemCount: Int,
+): RangeSelectionStart? {
+    val touchSlop = viewConfiguration.touchSlop
+    val longPressDeadline = firstDown.uptimeMillis + viewConfiguration.longPressTimeoutMillis.toLong()
+    var armed = false
 
     while (true) {
         val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -271,12 +391,8 @@ private suspend fun AwaitPointerEventScope.awaitRangeSelectionStart(
             event.changes.filter { it.pressed }.forEach { it.consume() }
             val currentIndex = resolveAlbumGridIndex(
                 position = change.position,
-                listWidth = listWidth,
-                rowCount = rowCount,
-                gapPx = gapPx,
-                listState = listState,
+                gridState = gridState,
                 itemCount = itemCount,
-                itemStartIndexForVisibleItem = itemStartIndexForVisibleItem,
             ) ?: continue
             if (!selectionMode) return RangeSelectionStart(currentIndex = startIndex)
             if (currentIndex != startIndex) return RangeSelectionStart(currentIndex = currentIndex)
@@ -327,10 +443,8 @@ private fun resolveAlbumGridIndex(
     val rowStart = itemStartIndexForVisibleItem(rowInfo.index) ?: return null
     val rowItemCount = (itemCount - rowStart).coerceIn(0, rowCount)
     if (rowItemCount <= 0) return null
-
     val cellWidth = calculateGridCellSizePx(listWidth, rowCount, gapPx)
     if (cellWidth <= 0f) return null
-
     var left = 0f
     var resolvedColumn = if (position.x < 0f) 0 else rowCount - 1
     for (column in 0 until rowCount) {
@@ -344,8 +458,34 @@ private fun resolveAlbumGridIndex(
     if (position.x >= 0f && position.x < left) {
         resolvedColumn = (position.x / (cellWidth + gapPx)).toInt().coerceIn(0, rowCount - 1)
     }
-    val clampedColumn = resolvedColumn.coerceAtMost(rowItemCount - 1)
-    return rowStart + clampedColumn
+    return rowStart + resolvedColumn.coerceAtMost(rowItemCount - 1)
+}
+
+private fun resolveAlbumGridIndex(
+    position: Offset,
+    gridState: LazyGridState,
+    itemCount: Int,
+): Int? {
+    return gridState.layoutInfo.visibleItemsInfo
+        .filter { it.index in 0 until itemCount }
+        .minByOrNull { info ->
+            val left = info.offset.x.toFloat()
+            val top = info.offset.y.toFloat()
+            val right = left + info.size.width
+            val bottom = top + info.size.height
+            val dx = when {
+                position.x < left -> left - position.x
+                position.x > right -> position.x - right
+                else -> 0f
+            }
+            val dy = when {
+                position.y < top -> top - position.y
+                position.y > bottom -> position.y - bottom
+                else -> 0f
+            }
+            dx * dx + dy * dy
+        }
+        ?.index
 }
 
 private fun calculateAutoScrollDelta(

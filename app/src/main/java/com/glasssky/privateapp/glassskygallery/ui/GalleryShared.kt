@@ -33,8 +33,21 @@ fun resolveAlbumItems(snapshot: LibrarySnapshot, route: Route.Album): List<Media
     route.albumKey?.let { key ->
         return snapshot.mediaForAlbum(key)
     }
-    val category = snapshot.categories().firstOrNull { it.key == route.categoryKey }
-    return if (category == null) emptyList() else snapshot.mediaForCategory(category)
+
+    val categoryItems = when (val categoryKey = route.categoryKey) {
+        "all-media" -> snapshot.libraryMedia
+        "uncategorized" -> snapshot.libraryMedia.filter { snapshot.mediaTags[it.id].isNullOrEmpty() }
+        "categorized" -> snapshot.libraryMedia.filter { snapshot.mediaTags[it.id].orEmpty().isNotEmpty() }
+        else -> {
+            val tagId = categoryKey
+                ?.takeIf { it.startsWith("tag:") }
+                ?.substringAfter("tag:")
+                ?.toLongOrNull()
+                ?: return emptyList()
+            snapshot.libraryMedia.filter { snapshot.mediaTags[it.id].orEmpty().contains(tagId) }
+        }
+    }
+    return categoryItems.sortedByDescending { it.sortTimestamp }
 }
 
 fun sortItems(items: List<MediaItem>, mode: SortMode): List<MediaItem> {

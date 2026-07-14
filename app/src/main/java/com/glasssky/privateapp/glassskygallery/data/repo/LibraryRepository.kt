@@ -247,22 +247,15 @@ class LibraryRepository(
         tagIds: Set<Long>,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ) = withContext(Dispatchers.IO) {
-        val total = mediaIds.size.coerceAtLeast(1) + 1
-        onProgress(0, total)
-        if (tagIds.isEmpty()) {
-            onProgress(total, total)
+        onProgress(0, 2)
+        if (mediaIds.isEmpty() || tagIds.isEmpty()) {
+            onProgress(2, 2)
             return@withContext
         }
-        mediaIds.forEachIndexed { index, mediaId ->
-            val current = currentTagIdsOf(mediaId)
-            val updated = current - tagIds
-            if (updated.size != current.size) {
-                dao.replaceTagsForMedia(mediaId, updated)
-            }
-            onProgress(index + 1, total)
-        }
+        dao.removeTagsFromMediaIds(mediaIds, tagIds)
+        onProgress(1, 2)
         refresh()
-        onProgress(total, total)
+        onProgress(2, 2)
     }
 
     suspend fun setAlbumCover(albumKey: String, mediaId: Long) = withContext(Dispatchers.IO) {
@@ -318,21 +311,34 @@ class LibraryRepository(
         refresh()
     }
 
-    suspend fun copyMediaToAlbum(items: List<MediaItem>, targetAlbumName: String) = withContext(Dispatchers.IO) {
+    suspend fun copyMediaToAlbum(
+        items: List<MediaItem>,
+        targetAlbumName: String,
+        preserveTimestamps: Boolean = true,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ) = withContext(Dispatchers.IO) {
         val targetRelativePath = systemAlbumRelativePath(targetAlbumName)
-        items.forEach { item ->
+        val copyTimestamp = System.currentTimeMillis()
+        val totalSteps = items.size + 1
+        onProgress(0, totalSteps)
+        items.forEachIndexed { index, item ->
+            val dateTaken = if (preserveTimestamps) item.dateTaken else copyTimestamp
+            val dateAdded = if (preserveTimestamps) item.dateAdded else copyTimestamp
+            val dateModified = if (preserveTimestamps) item.dateModified else copyTimestamp
             copyUri(
                 sourceUri = item.uri,
                 targetRelativePath = targetRelativePath,
                 displayName = item.displayName,
                 mimeType = item.mimeType,
-                dateTaken = item.dateTaken,
-                dateAdded = item.dateAdded,
-                dateModified = item.dateModified,
+                dateTaken = dateTaken,
+                dateAdded = dateAdded,
+                dateModified = dateModified,
                 copyTagIds = emptySet(),
             )
+            onProgress(index + 1, totalSteps)
         }
         refresh()
+        onProgress(totalSteps, totalSteps)
     }
 
     suspend fun exportLibraryPackage(targetUri: Uri, onProgress: (Int, Int) -> Unit = { _, _ -> }) = withContext(Dispatchers.IO) {
@@ -563,6 +569,29 @@ class LibraryRepository(
         onProgress(0, total)
         items.forEachIndexed { index, item ->
             context.contentResolver.delete(item.uri, null, null)
+            onProgress(index + 1, total)
+        }
+        refresh()
+        onProgress(total, total)
+    }
+
+    suspend fun refreshAfterAuthorizedDelete(
+        items: List<MediaItem>,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ) = withContext(Dispatchers.IO) {
+        val total = items.size.coerceAtLeast(1) + 1
+        onProgress(0, total)
+        items.forEachIndexed { index, item ->
+            coroutineContext.ensureActive()
+            runCatching {
+                context.contentResolver.query(
+                    item.uri,
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor -> cursor.moveToFirst() }
+            }
             onProgress(index + 1, total)
         }
         refresh()

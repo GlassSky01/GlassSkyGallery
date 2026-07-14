@@ -108,6 +108,9 @@ interface LibraryDao {
     @Query("DELETE FROM media_tags WHERE tagId IN (:tagIds)")
     suspend fun deleteMediaTagsForTags(tagIds: List<Long>)
 
+    @Query("DELETE FROM media_tags WHERE mediaId IN (:mediaIds) AND tagId IN (:tagIds)")
+    suspend fun removeTagsFromMediaIds(mediaIds: List<Long>, tagIds: Set<Long>)
+
     @Query("DELETE FROM media_tags WHERE mediaId NOT IN (:validMediaIds)")
     suspend fun deleteTagsForMissingMedia(validMediaIds: List<Long>)
 

@@ -32,6 +32,11 @@ enum class SortMode {
     Name,
 }
 
+enum class MediaCopyMode {
+    Shallow,
+    Deep,
+}
+
 sealed interface Route {
     data class Home(val tab: BottomTab) : Route
     data class Album(
@@ -56,8 +61,10 @@ sealed interface Route {
 }
 
 data class DetailReturnRequest(
-    val mediaId: Long,
+    val mediaId: Long?,
     val selectedIds: Set<Long>?,
+    val releaseCategorySnapshot: Boolean = false,
+    val repositionPreview: Boolean = true,
 )
 
 data class GalleryUiState(
@@ -69,6 +76,7 @@ data class GalleryUiState(
     val categorySearchExpanded: Boolean = false,
     val sortMode: SortMode = SortMode.NewestFirst,
     val isBusy: Boolean = false,
+    val busyOverlayVisible: Boolean = true,
     val busyTitle: String = "",
     val busyCompleted: Int = 0,
     val busyTotal: Int = 0,
@@ -88,6 +96,11 @@ data class DeleteAuthorizationRequest(
     val pendingIntent: PendingIntent,
 )
 
+data class DetailInfoState(
+    val mediaId: Long? = null,
+    val values: Map<String, String> = emptyMap(),
+)
+
 class GalleryViewModel(
     private val repository: LibraryRepository,
 ) : ViewModel() {
@@ -95,16 +108,24 @@ class GalleryViewModel(
     private var busyOperationId = 0L
     private var deleteAuthorizationId = 0L
     private var pendingDeleteSuccessText = "已删除"
+    private var pendingDeleteShowProgress = true
+    private var pendingDeleteCompletion: (Boolean) -> Unit = {}
+    private var pendingDeleteItems: List<MediaItem> = emptyList()
     private var pendingBusyAction: (() -> Unit)? = null
+    private var pendingSnapshot: LibrarySnapshot? = null
     private val _uiState = MutableStateFlow(GalleryUiState())
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
 
-    val detailInfo = MutableStateFlow<Map<String, String>>(emptyMap())
+    val detailInfo = MutableStateFlow(DetailInfoState())
 
     init {
         viewModelScope.launch {
             repository.snapshot.collect { snapshot ->
-                _uiState.update { current -> current.copy(snapshot = snapshot) }
+                if (_uiState.value.isBusy) {
+                    pendingSnapshot = snapshot
+                } else {
+                    _uiState.update { current -> current.copy(snapshot = snapshot) }
+                }
             }
         }
         viewModelScope.launch {
@@ -203,6 +224,11 @@ class GalleryViewModel(
         previewBounds: Map<Long, Rect> = emptyMap(),
     ) {
         val currentRoute = _uiState.value.route
+        val detailBackRoute = if (currentRoute is Route.Album && currentRoute.categoryKey != null) {
+            currentRoute.copy(itemsOverride = items)
+        } else {
+            currentRoute
+        }
         _uiState.update {
             it.copy(
                 route = Route.Detail(
@@ -214,7 +240,7 @@ class GalleryViewModel(
                     allowImport = allowImport,
                     selectedIds = selectedIds,
                     previewBounds = previewBounds,
-                    backRoute = currentRoute,
+                    backRoute = detailBackRoute,
                 ),
             )
         }
@@ -227,10 +253,10 @@ class GalleryViewModel(
             is Route.Album -> Route.Home(route.backTab)
             is Route.Home -> route
         }
-        val returnRequest = if (route is Route.Detail && route.items.isNotEmpty()) {
-            DetailReturnRequest(
-                mediaId = route.items[route.currentIndex.coerceIn(route.items.indices)].id,
-                selectedIds = route.selectedIds,
+        val returnRequest = if (route is Route.Detail) {
+            buildDetailReturnRequest(
+                route = route,
+                releaseCategorySnapshot = true,
             )
         } else {
             null
@@ -242,10 +268,12 @@ class GalleryViewModel(
         _uiState.update { state ->
             val route = state.route as? Route.Detail ?: return@update state
             val currentIndex = index.coerceIn(route.items.indices)
+            val currentMediaId = route.items[currentIndex].id
+            val updatedRoute = route.copy(currentIndex = currentIndex)
             state.copy(
-                route = route.copy(currentIndex = currentIndex),
+                route = updatedRoute,
                 detailReturnRequest = DetailReturnRequest(
-                    mediaId = route.items[currentIndex].id,
+                    mediaId = currentMediaId,
                     selectedIds = route.selectedIds,
                 ),
             )
@@ -270,8 +298,65 @@ class GalleryViewModel(
         }
     }
 
+    fun commitDetailDeletion(mediaId: Long, replacementMediaId: Long?) {
+        _uiState.update { state ->
+            val route = state.route as? Route.Detail ?: return@update state
+            val remainingItems = route.items.filterNot { it.id == mediaId }
+            val updatedBackRoute = when (val backRoute = route.backRoute) {
+                is Route.Album -> backRoute.copy(
+                    itemsOverride = backRoute.itemsOverride?.filterNot { it.id == mediaId },
+                )
+
+                else -> backRoute
+            }
+            val updatedSelectedIds = route.selectedIds?.minus(mediaId)
+            if (remainingItems.isEmpty()) {
+                state.copy(
+                    route = route.copy(
+                        items = emptyList(),
+                        startIndex = 0,
+                        currentIndex = 0,
+                        selectedIds = updatedSelectedIds,
+                        backRoute = updatedBackRoute,
+                    ),
+                    detailReturnRequest = null,
+                )
+            } else {
+                val replacementIndex = remainingItems.indexOfFirst { it.id == replacementMediaId }
+                    .takeIf { it >= 0 }
+                    ?: route.currentIndex.coerceIn(remainingItems.indices)
+                state.copy(
+                    route = route.copy(
+                        items = remainingItems,
+                        startIndex = replacementIndex,
+                        currentIndex = replacementIndex,
+                        selectedIds = updatedSelectedIds,
+                        backRoute = updatedBackRoute,
+                    ),
+                    detailReturnRequest = DetailReturnRequest(
+                        mediaId = remainingItems[replacementIndex].id,
+                        selectedIds = updatedSelectedIds,
+                    ),
+                )
+            }
+        }
+    }
+
     fun consumeDetailReturnRequest() {
-        _uiState.update { it.copy(detailReturnRequest = null) }
+        _uiState.update { state ->
+            val request = state.detailReturnRequest
+            val route = state.route
+            val releasedRoute = if (
+                request?.releaseCategorySnapshot == true &&
+                route is Route.Album &&
+                route.categoryKey != null
+            ) {
+                route.copy(itemsOverride = null)
+            } else {
+                route
+            }
+            state.copy(route = releasedRoute, detailReturnRequest = null)
+        }
     }
 
     fun setSearchAny(tags: Set<Long>) {
@@ -296,9 +381,13 @@ class GalleryViewModel(
         }
     }
 
-    fun importMedia(items: List<MediaItem>, tagIds: Set<Long>) {
+    fun importMedia(items: List<MediaItem>, tagIds: Set<Long>, showProgress: Boolean = true) {
         if (items.isEmpty()) return
-        progressRepositoryTask(title = "正在导入图片", successText = "已完成导入与分类") { onProgress ->
+        progressRepositoryTask(
+            title = "正在导入图片",
+            successText = "已完成导入与分类",
+            showProgress = showProgress,
+        ) { onProgress ->
             repository.importIntoLibrary(items, tagIds, onProgress = onProgress)
         }
     }
@@ -324,20 +413,43 @@ class GalleryViewModel(
         }
     }
 
-    fun saveTags(mediaIds: List<Long>, tagIds: Set<Long>) {
-        progressRepositoryTask(title = "正在保存分类", successText = "分类已保存") { onProgress ->
+    fun saveTags(
+        mediaIds: List<Long>,
+        tagIds: Set<Long>,
+        showProgress: Boolean = true,
+    ) {
+        progressRepositoryTask(
+            title = "正在保存分类",
+            successText = "分类已保存",
+            showProgress = showProgress,
+            optimisticSnapshot = { snapshot ->
+                snapshot.withUpdatedMediaTags(mediaIds) { tagIds }
+            },
+        ) { onProgress ->
             repository.saveTagsForMediaIds(mediaIds, tagIds, onProgress)
         }
     }
 
     fun addTags(mediaIds: List<Long>, tagIds: Set<Long>) {
-        progressRepositoryTask(title = "正在保存分类", successText = "分类已保存") { onProgress ->
+        progressRepositoryTask(
+            title = "正在保存分类",
+            successText = "分类已保存",
+            optimisticSnapshot = { snapshot ->
+                snapshot.withUpdatedMediaTags(mediaIds) { current -> current + tagIds }
+            },
+        ) { onProgress ->
             repository.addTagsForMediaIds(mediaIds, tagIds, onProgress)
         }
     }
 
     fun removeTags(mediaIds: List<Long>, tagIds: Set<Long>) {
-        progressRepositoryTask(title = "正在保存分类", successText = "分类已保存") { onProgress ->
+        progressRepositoryTask(
+            title = "正在保存分类",
+            successText = "分类已保存",
+            optimisticSnapshot = { snapshot ->
+                snapshot.withUpdatedMediaTags(mediaIds) { current -> current - tagIds }
+            },
+        ) { onProgress ->
             repository.removeTagsForMediaIds(mediaIds, tagIds, onProgress)
         }
     }
@@ -404,12 +516,20 @@ class GalleryViewModel(
         }
     }
 
-    fun deleteMedia(items: List<MediaItem>, successText: String = "已删除") {
+    fun deleteMedia(
+        items: List<MediaItem>,
+        successText: String = "已删除",
+        showProgress: Boolean = true,
+        onCompleted: (Boolean) -> Unit = {},
+    ) {
         if (items.isEmpty()) return
         requestOperationStart("正在删除图片") {
             val deleteRequest = repository.createDeleteRequest(items)
             if (deleteRequest != null) {
                 pendingDeleteSuccessText = successText
+                pendingDeleteShowProgress = showProgress
+                pendingDeleteCompletion = onCompleted
+                pendingDeleteItems = items
                 _uiState.update {
                     it.copy(
                         deleteAuthorizationRequest = DeleteAuthorizationRequest(
@@ -419,7 +539,15 @@ class GalleryViewModel(
                     )
                 }
             } else {
-                launchBusyOperation(title = "正在删除图片", successText = successText) { onProgress ->
+                launchBusyOperation(
+                    title = "正在删除图片",
+                    successText = successText,
+                    showOverlay = showProgress,
+                    onResult = onCompleted,
+                    optimisticSnapshot = { snapshot ->
+                        snapshot.withoutMediaIds(items.mapTo(hashSetOf()) { it.id })
+                    },
+                ) { onProgress ->
                     repository.deleteMedia(items, onProgress)
                 }
             }
@@ -431,24 +559,63 @@ class GalleryViewModel(
     }
 
     fun completeDeleteAuthorization(granted: Boolean) {
+        val onCompleted = pendingDeleteCompletion
+        val showProgress = pendingDeleteShowProgress
+        val successText = pendingDeleteSuccessText
+        val items = pendingDeleteItems
+        pendingDeleteCompletion = {}
+        pendingDeleteShowProgress = true
+        pendingDeleteItems = emptyList()
         if (!granted) {
             _uiState.update { it.copy(message = "已取消删除") }
+            onCompleted(false)
             return
         }
-        launchBusyOperation(title = "正在刷新图库", successText = pendingDeleteSuccessText) {
-            repository.refresh()
+        val deletedIds = items.mapTo(hashSetOf()) { it.id }
+        _uiState.update { state ->
+            state.copy(snapshot = state.snapshot.withoutMediaIds(deletedIds))
+        }
+        onCompleted(true)
+        launchBusyOperation(
+            title = "正在删除图片",
+            successText = successText,
+            showOverlay = showProgress,
+            onResult = {},
+            optimisticSnapshot = { snapshot ->
+                snapshot.withoutMediaIds(deletedIds)
+            },
+        ) { onProgress ->
+            repository.refreshAfterAuthorizedDelete(items, onProgress)
         }
     }
 
-    fun renameMedia(item: MediaItem, newName: String) {
-        repositoryTask(successText = "名称已更新") {
+    fun renameMedia(item: MediaItem, newName: String, showProgress: Boolean = true) {
+        repositoryTask(successText = "名称已更新", showProgress = showProgress) {
             repository.renameMedia(item, newName)
         }
     }
 
-    fun copyMedia(items: List<MediaItem>, targetAlbumName: String) {
-        repositoryTask(successText = "已复制到图集") {
-            repository.copyMediaToAlbum(items, targetAlbumName)
+    fun copyMedia(
+        items: List<MediaItem>,
+        targetAlbumName: String,
+        mode: MediaCopyMode = MediaCopyMode.Deep,
+        showProgress: Boolean = true,
+    ) {
+        val operationTitle = when (mode) {
+            MediaCopyMode.Shallow -> "浅拷贝到图集"
+            MediaCopyMode.Deep -> "深拷贝到图集"
+        }
+        progressRepositoryTask(
+            title = operationTitle,
+            successText = "已复制到图集",
+            showProgress = showProgress,
+        ) { onProgress ->
+            repository.copyMediaToAlbum(
+                items = items,
+                targetAlbumName = targetAlbumName,
+                preserveTimestamps = mode == MediaCopyMode.Deep,
+                onProgress = onProgress,
+            )
         }
     }
 
@@ -465,8 +632,16 @@ class GalleryViewModel(
     }
 
     fun loadDetails(item: MediaItem) {
+        detailInfo.value = DetailInfoState(mediaId = item.id)
         viewModelScope.launch {
-            detailInfo.value = repository.readDetails(item)
+            val values = repository.readDetails(item)
+            val route = _uiState.value.route as? Route.Detail
+            val currentItemId = route?.items
+                ?.getOrNull(route.currentIndex)
+                ?.id
+            if (currentItemId == item.id) {
+                detailInfo.value = DetailInfoState(mediaId = item.id, values = values)
+            }
         }
     }
 
@@ -511,18 +686,33 @@ class GalleryViewModel(
     private fun progressRepositoryTask(
         title: String,
         successText: String,
+        showProgress: Boolean = true,
+        optimisticSnapshot: ((LibrarySnapshot) -> LibrarySnapshot)? = null,
         block: suspend ((Int, Int) -> Unit) -> Unit,
     ) {
         requestOperationStart(title) {
-            launchBusyOperation(title = title, successText = successText) { onProgress ->
+            launchBusyOperation(
+                title = title,
+                successText = successText,
+                showOverlay = showProgress,
+                optimisticSnapshot = optimisticSnapshot,
+            ) { onProgress ->
                 block(onProgress)
             }
         }
     }
 
-    private fun repositoryTask(successText: String, block: suspend () -> Unit) {
+    private fun repositoryTask(
+        successText: String,
+        showProgress: Boolean = true,
+        block: suspend () -> Unit,
+    ) {
         requestOperationStart("正在处理") {
-            launchBusyOperation(title = "正在处理", successText = successText) {
+            launchBusyOperation(
+                title = "正在处理",
+                successText = successText,
+                showOverlay = showProgress,
+            ) {
                 block()
             }
         }
@@ -533,13 +723,22 @@ class GalleryViewModel(
         successText: String,
         cancellationText: String = "操作已取消",
         failureText: String = "操作失败",
+        showOverlay: Boolean = true,
+        onResult: (Boolean) -> Unit = {},
+        optimisticSnapshot: ((LibrarySnapshot) -> LibrarySnapshot)? = null,
         block: suspend (onProgress: (Int, Int) -> Unit) -> Unit,
     ) {
         val operationId = ++busyOperationId
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            _uiState.update {
-                it.copy(
+            var operationSucceeded = false
+            _uiState.update { current ->
+                val baseSnapshot = pendingSnapshot ?: current.snapshot
+                pendingSnapshot = null
+                val resolvedSnapshot = optimisticSnapshot?.invoke(baseSnapshot) ?: baseSnapshot
+                current.copy(
+                    snapshot = resolvedSnapshot,
                     isBusy = true,
+                    busyOverlayVisible = showOverlay,
                     busyTitle = title,
                     busyCompleted = 0,
                     busyTotal = 0,
@@ -558,21 +757,38 @@ class GalleryViewModel(
             }
             try {
                 block(onProgress)
+                operationSucceeded = true
                 if (busyOperationId == operationId) {
                     _uiState.update { it.copy(message = successText) }
+                    onResult(true)
                 }
             } catch (_: CancellationException) {
                 if (busyOperationId == operationId) {
                     _uiState.update { it.copy(message = cancellationText) }
+                    onResult(false)
                 }
             } catch (error: Throwable) {
                 if (busyOperationId == operationId) {
                     _uiState.update { it.copy(message = error.message ?: failureText) }
+                    onResult(false)
                 }
             } finally {
                 if (busyOperationId == operationId) {
-                    _uiState.update {
-                        it.copy(isBusy = false, busyCompleted = 0, busyTotal = 0)
+                    _uiState.update { current ->
+                        val baseSnapshot = pendingSnapshot ?: current.snapshot
+                        pendingSnapshot = null
+                        val resolvedSnapshot = if (operationSucceeded) {
+                            optimisticSnapshot?.invoke(baseSnapshot) ?: baseSnapshot
+                        } else {
+                            baseSnapshot
+                        }
+                        current.copy(
+                            snapshot = resolvedSnapshot,
+                            isBusy = false,
+                            busyOverlayVisible = true,
+                            busyCompleted = 0,
+                            busyTotal = 0,
+                        )
                     }
                     busyJob = null
                 }
@@ -580,5 +796,47 @@ class GalleryViewModel(
         }
         busyJob = job
         job.start()
+    }
+
+    private fun LibrarySnapshot.withUpdatedMediaTags(
+        mediaIds: List<Long>,
+        update: (Set<Long>) -> Set<Long>,
+    ): LibrarySnapshot {
+        if (mediaIds.isEmpty()) return this
+        val updatedTags = mediaTags.toMutableMap()
+        mediaIds.forEach { mediaId ->
+            val tags = update(updatedTags[mediaId].orEmpty())
+            if (tags.isEmpty()) {
+                updatedTags.remove(mediaId)
+            } else {
+                updatedTags[mediaId] = tags
+            }
+        }
+        return copy(mediaTags = updatedTags)
+    }
+
+    private fun LibrarySnapshot.withoutMediaIds(mediaIds: Set<Long>): LibrarySnapshot {
+        if (mediaIds.isEmpty()) return this
+        return copy(
+            deviceMedia = deviceMedia.filterNot { it.id in mediaIds },
+            libraryMedia = libraryMedia.filterNot { it.id in mediaIds },
+            mediaTags = mediaTags.filterKeys { it !in mediaIds },
+            albumCoverMediaIds = albumCoverMediaIds.filterValues { it !in mediaIds },
+        )
+    }
+
+    private fun buildDetailReturnRequest(
+        route: Route.Detail,
+        releaseCategorySnapshot: Boolean = false,
+    ): DetailReturnRequest {
+        val currentMediaId = route.items
+            .getOrNull(route.currentIndex.coerceAtLeast(0))
+            ?.id
+        return DetailReturnRequest(
+            mediaId = currentMediaId,
+            selectedIds = route.selectedIds,
+            releaseCategorySnapshot = releaseCategorySnapshot,
+            repositionPreview = !releaseCategorySnapshot,
+        )
     }
 }

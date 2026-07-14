@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
@@ -388,7 +387,8 @@ fun SelectionActionBar(
     onImport: () -> Unit = {},
     onTag: () -> Unit,
     onDelete: () -> Unit,
-    onCopy: () -> Unit,
+    onShallowCopy: () -> Unit,
+    onDeepCopy: () -> Unit,
     onCompress: () -> Unit,
 ) {
     var moreMenu by rememberSaveable { mutableStateOf(false) }
@@ -431,10 +431,17 @@ fun SelectionActionBar(
                 onDismissRequest = { moreMenu = false },
             ) {
                 DropdownMenuItem(
-                    text = { Text("复制到图集") },
+                    text = { Text("浅拷贝到图集") },
                     onClick = {
                         moreMenu = false
-                        onCopy()
+                        onShallowCopy()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("深拷贝到图集") },
+                    onClick = {
+                        moreMenu = false
+                        onDeepCopy()
                     },
                 )
                 DropdownMenuItem(
@@ -474,24 +481,11 @@ fun DetailTopBar(
             modifier = Modifier.weight(1f),
         )
         if (selected != null && onToggleSelected != null) {
-            IconButton(onClick = onToggleSelected) {
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .background(if (selected) Color.White else Color.Transparent, CircleShape)
-                        .border(2.dp, Color.White, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (selected) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = "已选择",
-                            tint = Color.Black,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
+            SelectionCornerButton(
+                selected = selected,
+                modifier = Modifier.size(34.dp),
+                onClick = onToggleSelected,
+            )
         }
     }
 }
@@ -503,7 +497,8 @@ fun DetailActionBar(
     onImport: () -> Unit,
     onTag: () -> Unit,
     onDelete: () -> Unit,
-    onCopy: () -> Unit,
+    onShallowCopy: () -> Unit,
+    onDeepCopy: () -> Unit,
     onRename: () -> Unit,
     onInfo: () -> Unit,
 ) {
@@ -540,10 +535,17 @@ fun DetailActionBar(
                 onDismissRequest = { expanded = false },
             ) {
                 DropdownMenuItem(
-                    text = { Text("复制到图集") },
+                    text = { Text("浅拷贝到图集") },
                     onClick = {
                         expanded = false
-                        onCopy()
+                        onShallowCopy()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("深拷贝到图集") },
+                    onClick = {
+                        expanded = false
+                        onDeepCopy()
                     },
                 )
                 DropdownMenuItem(

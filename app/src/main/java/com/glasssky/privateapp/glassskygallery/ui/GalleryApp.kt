@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -32,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.glasssky.privateapp.glassskygallery.data.model.MediaItem
 import kotlinx.coroutines.delay
 
+//图集转场动画
 private const val GALLERY_ROUTE_TRANSITION_DURATION_MS = 150
 
 @Composable
@@ -43,7 +45,8 @@ fun GalleryApp(viewModel: GalleryViewModel) {
     var pendingCompressedItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     val imagesListState = rememberLazyListState()
     val albumsGridState = rememberLazyGridState()
-    val albumListStates = remember { mutableMapOf<String, LazyListState>() }
+    val categoriesScrollState = rememberLazyListState()
+    val albumGridStates = remember { mutableMapOf<String, LazyGridState>() }
     var imagesInitialPositionApplied by rememberSaveable { mutableStateOf(false) }
 
     val importMigrationLauncher = rememberLauncherForActivityResult(
@@ -194,22 +197,25 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onPreviewBoundsChanged = viewModel::updateDetailPreviewBounds,
                     onReorderGroups = viewModel::reorderTagGroups,
                     onMoveAndReorderTag = viewModel::moveAndReorderTag,
+                    categoriesScrollState = categoriesScrollState,
                 )
 
                 is Route.Album -> {
-                    val albumItems = resolveAlbumItems(uiState.snapshot, route)
+                    val albumItems = remember(uiState.snapshot, route) {
+                        resolveAlbumItems(uiState.snapshot, route)
+                    }
                     val stateKey = listOf(
                         route.albumKey.orEmpty(),
                         route.categoryKey.orEmpty(),
                         route.title,
                         uiState.sortMode.name,
                     ).joinToString("|")
-                    val initialRow = (
-                        (albumItems.size + uiState.snapshot.imageGridColumns - 1) /
-                            uiState.snapshot.imageGridColumns - 1
-                        ).coerceAtLeast(0)
-                    val albumListState = albumListStates.getOrPut(stateKey) {
-                        LazyListState(firstVisibleItemIndex = initialRow)
+                    val initialItem = if (albumItems.isEmpty()) 0 else {
+                        ((albumItems.lastIndex / uiState.snapshot.imageGridColumns) *
+                            uiState.snapshot.imageGridColumns)
+                    }
+                    val albumGridState = albumGridStates.getOrPut(stateKey) {
+                        LazyGridState(firstVisibleItemIndex = initialItem)
                     }
                     AlbumScreen(
                         modifier = Modifier,
@@ -218,7 +224,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                         snapshot = uiState.snapshot,
                         sortMode = uiState.sortMode,
                         editable = route.editable,
-                        listState = albumListState,
+                        gridState = albumGridState,
                         onBack = viewModel::navigateBack,
                         onRefresh = viewModel::refreshApp,
                         onSetSortMode = viewModel::setSortMode,
@@ -247,6 +253,8 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                 }
 
                 is Route.Detail -> Box(modifier = Modifier.fillMaxSize()) {
+                    val previewReturnRequest = uiState.detailReturnRequest
+                        ?.takeUnless { it.releaseCategorySnapshot }
                     when (val previewRoute = route.backRoute) {
                         is Route.Home -> HomeScreen(
                             modifier = Modifier.fillMaxSize(),
@@ -286,27 +294,31 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                             albumsGridState = albumsGridState,
                             imagesInitialPositionApplied = imagesInitialPositionApplied,
                             onImagesInitialPositionApplied = { imagesInitialPositionApplied = true },
-                            detailReturnRequest = uiState.detailReturnRequest,
+                            detailReturnRequest = previewReturnRequest,
                             onDetailReturnHandled = viewModel::consumeDetailReturnRequest,
                             onPreviewBoundsChanged = viewModel::updateDetailPreviewBounds,
                             onReorderGroups = viewModel::reorderTagGroups,
                             onMoveAndReorderTag = viewModel::moveAndReorderTag,
+                            categoriesScrollState = categoriesScrollState,
+                            selectionIdsOverride = route.selectedIds,
                         )
 
                         is Route.Album -> {
-                            val albumItems = resolveAlbumItems(uiState.snapshot, previewRoute)
+                            val albumItems = remember(uiState.snapshot, previewRoute) {
+                                resolveAlbumItems(uiState.snapshot, previewRoute)
+                            }
                             val stateKey = listOf(
                                 previewRoute.albumKey.orEmpty(),
                                 previewRoute.categoryKey.orEmpty(),
                                 previewRoute.title,
                                 uiState.sortMode.name,
                             ).joinToString("|")
-                            val initialRow = (
-                                (albumItems.size + uiState.snapshot.imageGridColumns - 1) /
-                                    uiState.snapshot.imageGridColumns - 1
-                                ).coerceAtLeast(0)
-                            val albumListState = albumListStates.getOrPut(stateKey) {
-                                LazyListState(firstVisibleItemIndex = initialRow)
+                            val initialItem = if (albumItems.isEmpty()) 0 else {
+                                ((albumItems.lastIndex / uiState.snapshot.imageGridColumns) *
+                                    uiState.snapshot.imageGridColumns)
+                            }
+                            val albumGridState = albumGridStates.getOrPut(stateKey) {
+                                LazyGridState(firstVisibleItemIndex = initialItem)
                             }
                             AlbumScreen(
                                 modifier = Modifier.fillMaxSize(),
@@ -315,7 +327,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                                 snapshot = uiState.snapshot,
                                 sortMode = uiState.sortMode,
                                 editable = previewRoute.editable,
-                                listState = albumListState,
+                                gridState = albumGridState,
                                 onBack = {},
                                 onRefresh = viewModel::refreshApp,
                                 onSetSortMode = viewModel::setSortMode,
@@ -332,9 +344,10 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                                 onSetAlbumCover = viewModel::setAlbumCover,
                                 onCreateTag = viewModel::createTag,
                                 onCreateTagGroup = viewModel::createTagGroup,
-                                detailReturnRequest = uiState.detailReturnRequest,
+                                detailReturnRequest = previewReturnRequest,
                                 onDetailReturnHandled = viewModel::consumeDetailReturnRequest,
                                 onPreviewBoundsChanged = viewModel::updateDetailPreviewBounds,
+                                selectionIdsOverride = route.selectedIds,
                             )
                         }
 
@@ -342,7 +355,6 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     }
                     MediaDetailScreen(
                     modifier = Modifier.fillMaxSize(),
-                    title = route.title,
                     items = route.items,
                     startIndex = route.startIndex,
                     editable = route.editable,
@@ -352,11 +364,26 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     snapshot = uiState.snapshot,
                     detailInfo = detailInfo,
                     onBack = viewModel::navigateBack,
-                    onSaveTags = viewModel::saveTags,
-                    onImport = { item, tagIds -> viewModel.importMedia(listOf(item), tagIds) },
-                    onDeleteItem = { item -> viewModel.deleteMedia(listOf(item)) },
-                    onRenameItem = viewModel::renameMedia,
-                    onCopyItem = { item, albumName -> viewModel.copyMedia(listOf(item), albumName) },
+                    onSaveTags = { mediaIds, tagIds ->
+                        viewModel.saveTags(mediaIds, tagIds, showProgress = false)
+                    },
+                    onImport = { item, tagIds ->
+                        viewModel.importMedia(listOf(item), tagIds, showProgress = false)
+                    },
+                    onDeleteItem = { item, onCompleted ->
+                        viewModel.deleteMedia(
+                            items = listOf(item),
+                            showProgress = false,
+                            onCompleted = onCompleted,
+                        )
+                    },
+                    onDeleteCommitted = viewModel::commitDetailDeletion,
+                    onRenameItem = { item, newName ->
+                        viewModel.renameMedia(item, newName, showProgress = false)
+                    },
+                    onCopyItem = { item, albumName, mode ->
+                        viewModel.copyMedia(listOf(item), albumName, mode)
+                    },
                     onLoadDetails = viewModel::loadDetails,
                     onCreateTag = viewModel::createTag,
                     onCreateTagGroup = viewModel::createTagGroup,
@@ -368,7 +395,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
             }
         }
 
-        if (uiState.isBusy) {
+        if (uiState.isBusy && uiState.busyOverlayVisible) {
             BusyOverlay(
                 title = uiState.busyTitle,
                 completed = uiState.busyCompleted,
@@ -395,4 +422,3 @@ fun GalleryApp(viewModel: GalleryViewModel) {
         }
     }
 }
-

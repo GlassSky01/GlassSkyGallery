@@ -19,11 +19,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -86,12 +83,13 @@ fun HomeScreen(
     onPreviewBoundsChanged: (Long, Rect) -> Unit,
     onReorderGroups: (List<Long>) -> Unit,
     onMoveAndReorderTag: (Long, Long, List<Long>) -> Unit,
+    categoriesScrollState: LazyListState,
+    selectionIdsOverride: Set<Long>? = null,
 ) {
     var imageSelectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedImageIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
-    val displayedImageSelectionMode = detailReturnRequest?.selectedIds != null || imageSelectionMode
-    val displayedSelectedImageIds = detailReturnRequest?.selectedIds ?: selectedImageIds
-    val categoriesScrollState = rememberScrollState()
+    val displayedImageSelectionMode = selectionIdsOverride != null || detailReturnRequest?.selectedIds != null || imageSelectionMode
+    val displayedSelectedImageIds = selectionIdsOverride ?: detailReturnRequest?.selectedIds ?: selectedImageIds
     val deviceMediaIds = remember(uiState.snapshot.deviceMedia) {
         uiState.snapshot.deviceMedia.mapTo(linkedSetOf()) { it.id }
     }
@@ -101,6 +99,9 @@ fun HomeScreen(
         if (currentTab == BottomTab.Images && detailReturnRequest != null) {
             imageSelectionMode = detailReturnRequest.selectedIds != null
             selectedImageIds = detailReturnRequest.selectedIds.orEmpty()
+            if (!detailReturnRequest.repositionPreview) {
+                onDetailReturnHandled()
+            }
         }
     }
 
@@ -169,7 +170,9 @@ fun HomeScreen(
                 listState = imagesListState,
                 initialPositionApplied = imagesInitialPositionApplied,
                 onInitialPositionApplied = onImagesInitialPositionApplied,
-                focusMediaId = detailReturnRequest?.mediaId,
+                focusMediaId = detailReturnRequest
+                    ?.takeIf { it.repositionPreview }
+                    ?.mediaId,
                 onFocusMediaHandled = onDetailReturnHandled,
                 onPreviewBoundsChanged = onPreviewBoundsChanged,
             )
@@ -349,7 +352,7 @@ fun CategoriesScreen(
     onMoveAndReorderTag: (Long, Long, List<Long>) -> Unit,
     searchExpanded: Boolean,
     onSearchExpandedChange: (Boolean) -> Unit,
-    scrollState: androidx.compose.foundation.ScrollState,
+    scrollState: LazyListState,
 ) {
     var anyDialog by rememberSaveable { mutableStateOf(false) }
     var allDialog by rememberSaveable { mutableStateOf(false) }
@@ -361,61 +364,78 @@ fun CategoriesScreen(
     }
     val categories = remember(snapshot) { snapshot.categories() }
     val primaryCategories = remember(categories) {
-        categories.filter { it.isAllMedia || it.isUncategorized }
+        categories.filter { it.isAllMedia || it.isUncategorized || it.isCategorized }
     }
     val categoryByTagId = remember(categories) {
         categories.filter { it.tag != null }.associateBy { it.tag!!.id }
     }
 
+    val primaryCategoryRows = remember(primaryCategories) { primaryCategories.chunked(3) }
+    val groupedCategorySections = remember(snapshot, categoryByTagId) {
+        snapshot.groupedTags().mapNotNull { section ->
+            val rows = section.tags
+                .mapNotNull { tag -> categoryByTagId[tag.id] }
+                .chunked(3)
+            if (rows.isEmpty()) null else section.group.name to rows
+        }
+    }
+    val listItemCount = remember(primaryCategoryRows, groupedCategorySections) {
+        3 + primaryCategoryRows.size + groupedCategorySections.sumOf { (_, rows) -> 1 + rows.size }
+    }
+
     Box(modifier = modifier) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(vertical = 12.dp),
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = scrollState,
+            contentPadding = PaddingValues(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-        SearchPanel(
-            snapshot = snapshot,
-            anyTags = anyTags,
-            allTags = allTags,
-            excludedTags = excludedTags,
-            resultCount = results.size,
-            expanded = searchExpanded,
-            onToggleExpanded = { onSearchExpandedChange(!searchExpanded) },
-            onOpenAnyPicker = { anyDialog = true },
-            onOpenAllPicker = { allDialog = true },
-            onOpenExcludedPicker = { excludedDialog = true },
-            onViewResults = { onOpenSearchResults(results, "标签查看") },
-        )
+            item {
+                SearchPanel(
+                    snapshot = snapshot,
+                    anyTags = anyTags,
+                    allTags = allTags,
+                    excludedTags = excludedTags,
+                    resultCount = results.size,
+                    expanded = searchExpanded,
+                    onToggleExpanded = { onSearchExpandedChange(!searchExpanded) },
+                    onOpenAnyPicker = { anyDialog = true },
+                    onOpenAllPicker = { allDialog = true },
+                    onOpenExcludedPicker = { excludedDialog = true },
+                    onViewResults = { onOpenSearchResults(results, "标签查看") },
+                )
+            }
 
-        OutlinedButton(
-            onClick = { managementDialog = true },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-        ) {
-            Text("标签管理")
-        }
+            item {
+                OutlinedButton(
+                    onClick = { managementDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                ) {
+                    Text("标签管理")
+                }
+            }
 
-        SectionTitle(title = "分类图集")
-        CategoryGrid(
-            categories = primaryCategories,
-            onOpenCategory = onOpenCategory,
-        )
+            item { SectionTitle(title = "分类图集") }
+            items(primaryCategoryRows) { row ->
+                CategoryGridRow(
+                    categories = row,
+                    onOpenCategory = onOpenCategory,
+                )
+            }
 
-            snapshot.groupedTags().forEach { section ->
-                val sectionCategories = section.tags.mapNotNull { tag -> categoryByTagId[tag.id] }
-                if (sectionCategories.isNotEmpty()) {
-                    GroupSectionTitle(title = "${section.group.name}:")
-                    CategoryGrid(
-                        categories = sectionCategories,
+            groupedCategorySections.forEach { (groupName, rows) ->
+                item { GroupSectionTitle(title = "$groupName:") }
+                items(rows) { row ->
+                    CategoryGridRow(
+                        categories = row,
                         onOpenCategory = onOpenCategory,
                     )
                 }
             }
         }
-        ScrollPositionScrollbar(scrollState = scrollState)
+        GridPositionScrollbar(listState = scrollState, itemCount = listItemCount)
     }
 
     if (anyDialog) {

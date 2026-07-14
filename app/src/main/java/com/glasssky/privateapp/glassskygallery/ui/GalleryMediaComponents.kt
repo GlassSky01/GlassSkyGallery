@@ -211,6 +211,7 @@ fun MediaGridCell(
     item: MediaItem,
     selected: Boolean,
     showSelectionControls: Boolean,
+    modifier: Modifier = Modifier,
     onClick: (Rect) -> Unit,
     onLongClick: () -> Unit,
     onExpand: (Rect) -> Unit,
@@ -219,7 +220,7 @@ fun MediaGridCell(
 ) {
     var bounds by remember { mutableStateOf(Rect.Zero) }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1f)
             .onGloballyPositioned {
@@ -394,26 +395,37 @@ fun CategoryGrid(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         chunkIntoRows(categories, 3).forEach { row ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                repeat(3) { index ->
-                    val category = row.getOrNull(index)
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (category == null) {
-                            Spacer(modifier = Modifier.fillMaxWidth())
-                        } else {
-                            AlbumCard(
-                                title = category.title,
-                                count = category.count,
-                                cover = category.cover,
-                                onClick = { onOpenCategory(category) },
-                            )
-                        }
-                    }
+            CategoryGridRow(
+                categories = row,
+                onOpenCategory = onOpenCategory,
+            )
+        }
+    }
+}
+
+@Composable
+fun CategoryGridRow(
+    categories: List<CategorySummary?>,
+    onOpenCategory: (CategorySummary) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        repeat(3) { index ->
+            val category = categories.getOrNull(index)
+            Box(modifier = Modifier.weight(1f)) {
+                if (category == null) {
+                    Spacer(modifier = Modifier.fillMaxWidth())
+                } else {
+                    AlbumCard(
+                        title = category.title,
+                        count = category.count,
+                        cover = category.cover,
+                        onClick = { onOpenCategory(category) },
+                    )
                 }
             }
         }

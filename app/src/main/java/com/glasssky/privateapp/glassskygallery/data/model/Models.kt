@@ -52,6 +52,7 @@ data class CategorySummary(
     val cover: MediaItem?,
     val tag: TagEntity?,
     val isUncategorized: Boolean = false,
+    val isCategorized: Boolean = false,
     val isAllMedia: Boolean = false,
 )
 
@@ -99,7 +100,8 @@ data class LibrarySnapshot(
     }
 
     fun albums(): List<AlbumSummary> {
-        val albumItems = deviceMedia.groupBy { it.albumKey }
+        val itemsByAlbum = deviceMedia.groupBy { it.albumKey }
+        val albumItems = itemsByAlbum
             .map { (key, items) ->
                 val cover = deviceMediaById[albumCoverMediaIds[key]] ?: items.maxByOrNull { it.sortTimestamp }
                 AlbumSummary(
@@ -109,7 +111,11 @@ data class LibrarySnapshot(
                     cover = cover,
                 )
             }
-            .sortedByDescending { it.cover?.sortTimestamp ?: 0L }
+            .sortedWith(
+                compareByDescending<AlbumSummary> { album ->
+                    itemsByAlbum[album.key]?.maxOfOrNull { it.sortTimestamp } ?: 0L
+                }.thenBy { it.key },
+            )
         val allItemsAlbum = AlbumSummary(
             key = AllItemsAlbumKey,
             title = "所有项目",
@@ -121,6 +127,7 @@ data class LibrarySnapshot(
 
     fun categories(): List<CategorySummary> {
         val uncategorizedItems = libraryMedia.filter { mediaTags[it.id].isNullOrEmpty() }
+        val categorizedItems = libraryMedia.filter { mediaTags[it.id].orEmpty().isNotEmpty() }
         val allItemsCategory = CategorySummary(
             key = "all-media",
             title = "全部图片",
@@ -149,6 +156,14 @@ data class LibrarySnapshot(
                 tag = null,
                 isUncategorized = true,
             ),
+            CategorySummary(
+                key = "categorized",
+                title = "已分类",
+                count = categorizedItems.size,
+                cover = categorizedItems.maxByOrNull { it.sortTimestamp },
+                tag = null,
+                isCategorized = true,
+            ),
         ) + categoryItems.sortedWith(compareByChinese(CategorySummary::title))
     }
 
@@ -163,6 +178,7 @@ data class LibrarySnapshot(
         return when {
             category.isAllMedia -> libraryMedia
             category.isUncategorized -> libraryMedia.filter { mediaTags[it.id].isNullOrEmpty() }
+            category.isCategorized -> libraryMedia.filter { mediaTags[it.id].orEmpty().isNotEmpty() }
             category.tag != null -> libraryMedia.filter { mediaTags[it.id].orEmpty().contains(category.tag.id) }
             else -> emptyList()
         }.sortedByDescending { it.sortTimestamp }
