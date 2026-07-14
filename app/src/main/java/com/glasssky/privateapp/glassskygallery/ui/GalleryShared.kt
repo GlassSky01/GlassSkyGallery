@@ -59,9 +59,18 @@ fun resolveAlbumItems(snapshot: LibrarySnapshot, route: Route.Album): List<Media
 
 fun sortItems(items: List<MediaItem>, mode: SortMode): List<MediaItem> {
     return when (mode) {
-        SortMode.NewestFirst -> items.sortedByDescending { it.sortTimestamp }
-        SortMode.OldestFirst -> items.sortedBy { it.sortTimestamp }
-        SortMode.Name -> items.sortedBy { it.displayName.lowercase() }
+        SortMode.NewestFirst -> items.sortedWith(
+            compareByDescending<MediaItem> { it.sortTimestamp }
+                .thenByDescending { it.id },
+        )
+        SortMode.OldestFirst -> items.sortedWith(
+            compareBy<MediaItem> { it.sortTimestamp }
+                .thenBy { it.id },
+        )
+        SortMode.Name -> items.sortedWith(
+            compareBy<MediaItem> { it.displayName.lowercase() }
+                .thenBy { it.id },
+        )
     }
 }
 

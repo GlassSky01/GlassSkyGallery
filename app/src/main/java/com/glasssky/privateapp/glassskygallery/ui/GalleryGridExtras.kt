@@ -1,6 +1,9 @@
 package com.glasssky.privateapp.glassskygallery.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -33,13 +36,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.channels.Channel
-import kotlin.math.roundToInt
-import kotlin.math.floor
+import kotlinx.coroutines.delay
 
 @Composable
 fun GridPositionScrollbar(
@@ -49,118 +52,44 @@ fun GridPositionScrollbar(
     bottomPadding: Dp = 56.dp,
 ) {
     if (itemCount <= 0 || (!listState.canScrollBackward && !listState.canScrollForward)) return
-
-    val scrollRequests = remember { Channel<Pair<Int, Int>>(Channel.CONFLATED) }
-    var dragging by remember { mutableStateOf(false) }
-    var draggedKnobOffsetPx by remember { mutableFloatStateOf(0f) }
-
+    val scrollRequests = remember { Channel<Float>(Channel.UNLIMITED) }
     LaunchedEffect(listState, itemCount) {
-        for ((targetIndex, targetOffset) in scrollRequests) {
-            listState.scrollToItem(targetIndex, targetOffset)
+        for (distance in scrollRequests) {
+            listState.scrollBy(distance)
         }
     }
-
-    BoxWithConstraints(modifier = modifier.fillMaxSize().padding(bottom = bottomPadding)) {
-        val density = LocalDensity.current
-        val laneWidth = maxWidth / 8
-        val knobWidth = laneWidth / 2
-        val knobHeight = knobWidth * 2.75f
-        val maxOffsetPx = with(density) { (maxHeight - knobHeight).coerceAtLeast(0.dp).toPx() }
-        val listKnobOffsetPx = maxOffsetPx * listScrollProgress(listState, itemCount)
-        val knobOffsetPx = if (dragging) draggedKnobOffsetPx else listKnobOffsetPx
-        val currentKnobOffsetPx by rememberUpdatedState(knobOffsetPx)
-        val knobOffsetDp = with(density) { knobOffsetPx.toDp() }
-        val iconSize = knobWidth * 1.1f
-        val knobAlpha = if (listState.isScrollInProgress || dragging) 0.5f else 0.28f
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .width(laneWidth)
-                .fillMaxHeight(),
-        ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = knobOffsetDp)
-                    .width(knobWidth)
-                    .height(knobHeight)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(knobWidth / 2))
-                    .background(Color.Black.copy(alpha = knobAlpha))
-                    .pointerInput(itemCount, maxOffsetPx) {
-                        var dragKnobOffsetPx = 0f
-                        detectDragGestures(
-                            onDragStart = {
-                                dragging = true
-                                dragKnobOffsetPx = currentKnobOffsetPx
-                                draggedKnobOffsetPx = dragKnobOffsetPx
-                            },
-                            onDragEnd = { dragging = false },
-                            onDragCancel = { dragging = false },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                if (dragAmount.y != 0f && maxOffsetPx > 0f) {
-                                    dragKnobOffsetPx = (dragKnobOffsetPx + dragAmount.y).coerceIn(0f, maxOffsetPx)
-                                    draggedKnobOffsetPx = dragKnobOffsetPx
-                                    val progress = dragKnobOffsetPx / maxOffsetPx
-                                    val averageItemSize = averageVisibleItemSize(listState) ?: 1f
-                                    val targetDistance = progress * estimatedScrollableDistance(listState, itemCount)
-                                    val targetIndex = floor(targetDistance / averageItemSize).toInt()
-                                        .coerceIn(0, itemCount - 1)
-                                    val targetOffset = (targetDistance - targetIndex * averageItemSize)
-                                        .roundToInt()
-                                        .coerceAtLeast(0)
-                                    scrollRequests.trySend(targetIndex to targetOffset)
-                                }
-                            },
-                        )
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.width(iconSize).height(iconSize),
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.width(iconSize).height(iconSize),
-                    )
-                }
-            }
-        }
-    }
+    SimplePositionScrollbar(
+        progress = listScrollProgress(listState, itemCount),
+        visible = true,
+        active = listState.isScrollInProgress,
+        modifier = modifier,
+        bottomPadding = bottomPadding,
+        onProgressDelta = { progressDelta ->
+            scrollRequests.trySend(progressDelta * estimatedScrollableDistance(listState, itemCount))
+        },
+    )
 }
 
 @Composable
 fun GridPositionScrollbar(
     gridState: LazyGridState,
     itemCount: Int,
+    columns: Int,
     modifier: Modifier = Modifier,
     bottomPadding: Dp = 56.dp,
 ) {
-    val scrollRequests = remember { Channel<Int>(Channel.CONFLATED) }
-    LaunchedEffect(gridState, itemCount) {
-        for (targetIndex in scrollRequests) gridState.scrollToItem(targetIndex)
+    val scrollRequests = remember { Channel<Float>(Channel.UNLIMITED) }
+    LaunchedEffect(gridState, itemCount, columns) {
+        for (distance in scrollRequests) gridState.scrollBy(distance)
     }
     SimplePositionScrollbar(
-        progress = when {
-            itemCount <= 1 -> 0f
-            !gridState.canScrollForward -> 1f
-            else -> gridState.firstVisibleItemIndex.toFloat() / (itemCount - 1).toFloat()
-        },
+        progress = gridScrollProgress(gridState, itemCount, columns),
         visible = itemCount > 0 && (gridState.canScrollBackward || gridState.canScrollForward),
         active = gridState.isScrollInProgress,
         modifier = modifier,
         bottomPadding = bottomPadding,
-        onProgress = { progress ->
-            scrollRequests.trySend(((itemCount - 1) * progress).roundToInt().coerceIn(0, itemCount - 1))
+        onProgressDelta = { progressDelta ->
+            scrollRequests.trySend(progressDelta * estimatedGridScrollableDistance(gridState, itemCount, columns))
         },
     )
 }
@@ -171,9 +100,9 @@ fun ScrollPositionScrollbar(
     modifier: Modifier = Modifier,
     bottomPadding: Dp = 56.dp,
 ) {
-    val scrollRequests = remember { Channel<Int>(Channel.CONFLATED) }
+    val scrollRequests = remember { Channel<Float>(Channel.UNLIMITED) }
     LaunchedEffect(scrollState) {
-        for (targetValue in scrollRequests) scrollState.scrollTo(targetValue)
+        for (distance in scrollRequests) scrollState.scrollBy(distance)
     }
     SimplePositionScrollbar(
         progress = if (scrollState.maxValue > 0) {
@@ -183,8 +112,8 @@ fun ScrollPositionScrollbar(
         active = scrollState.isScrollInProgress,
         modifier = modifier,
         bottomPadding = bottomPadding,
-        onProgress = { progress ->
-            scrollRequests.trySend((scrollState.maxValue * progress).roundToInt())
+        onProgressDelta = { progressDelta ->
+            scrollRequests.trySend(scrollState.maxValue * progressDelta)
         },
     )
 }
@@ -196,11 +125,23 @@ private fun SimplePositionScrollbar(
     active: Boolean,
     modifier: Modifier,
     bottomPadding: Dp,
-    onProgress: (Float) -> Unit,
+    onProgressDelta: (Float) -> Unit,
 ) {
     if (!visible) return
     var dragging by remember { mutableStateOf(false) }
     var draggedKnobOffsetPx by remember { mutableFloatStateOf(0f) }
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(active, dragging) {
+        if (active || dragging) {
+            alpha.snapTo(1f)
+        } else {
+            delay(1_000)
+            alpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 200),
+            )
+        }
+    }
     BoxWithConstraints(modifier = modifier.fillMaxSize().padding(bottom = bottomPadding)) {
         val density = LocalDensity.current
         val laneWidth = maxWidth / 8
@@ -212,7 +153,7 @@ private fun SimplePositionScrollbar(
         val currentKnobOffsetPx by rememberUpdatedState(knobOffsetPx)
         val knobOffsetDp = with(density) { knobOffsetPx.toDp() }
         val iconSize = knobWidth * 1.1f
-        val knobAlpha = if (active || dragging) 0.5f else 0.28f
+        val interactive = alpha.value > 0f || active || dragging
         Box(
             modifier = Modifier.align(Alignment.CenterEnd).width(laneWidth).fillMaxHeight(),
         ) {
@@ -222,28 +163,39 @@ private fun SimplePositionScrollbar(
                     .offset(y = knobOffsetDp)
                     .width(knobWidth)
                     .height(knobHeight)
+                    .graphicsLayer { this.alpha = alpha.value }
                     .clip(androidx.compose.foundation.shape.RoundedCornerShape(knobWidth / 2))
-                    .background(Color.Black.copy(alpha = knobAlpha))
-                    .pointerInput(maxOffsetPx) {
-                        var dragKnobOffsetPx = 0f
-                        detectDragGestures(
-                            onDragStart = {
-                                dragging = true
-                                dragKnobOffsetPx = currentKnobOffsetPx
-                                draggedKnobOffsetPx = dragKnobOffsetPx
-                            },
-                            onDragEnd = { dragging = false },
-                            onDragCancel = { dragging = false },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                if (dragAmount.y != 0f && maxOffsetPx > 0f) {
-                                    dragKnobOffsetPx = (dragKnobOffsetPx + dragAmount.y).coerceIn(0f, maxOffsetPx)
-                                    draggedKnobOffsetPx = dragKnobOffsetPx
-                                    onProgress(dragKnobOffsetPx / maxOffsetPx)
-                                }
-                            },
-                        )
-                    },
+                    .background(Color.Black)
+                    .then(
+                        if (interactive) {
+                            Modifier.pointerInput(maxOffsetPx) {
+                                var dragKnobOffsetPx = 0f
+                                detectDragGestures(
+                                    onDragStart = {
+                                        dragging = true
+                                        dragKnobOffsetPx = currentKnobOffsetPx
+                                        draggedKnobOffsetPx = dragKnobOffsetPx
+                                    },
+                                    onDragEnd = { dragging = false },
+                                    onDragCancel = { dragging = false },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        if (dragAmount.y != 0f && maxOffsetPx > 0f) {
+                                            val previousOffsetPx = dragKnobOffsetPx
+                                            dragKnobOffsetPx = (dragKnobOffsetPx + dragAmount.y)
+                                                .coerceIn(0f, maxOffsetPx)
+                                            draggedKnobOffsetPx = dragKnobOffsetPx
+                                            onProgressDelta(
+                                                (dragKnobOffsetPx - previousOffsetPx) / maxOffsetPx,
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -288,6 +240,49 @@ fun ImportSelectionActionBar(
             onClick = onCompress,
         )
     }
+}
+
+private fun gridScrollProgress(
+    gridState: LazyGridState,
+    itemCount: Int,
+    columns: Int,
+): Float {
+    if (itemCount <= columns || columns <= 0) return 0f
+    if (!gridState.canScrollForward) return 1f
+    if (!gridState.canScrollBackward) return 0f
+    val rowStep = averageVisibleGridRowStep(gridState) ?: return 0f
+    val scrollableDistance = estimatedGridScrollableDistance(gridState, itemCount, columns)
+    if (scrollableDistance <= 0f) return 0f
+    val firstVisibleRow = gridState.firstVisibleItemIndex / columns
+    val scrolledDistance = firstVisibleRow * rowStep + gridState.firstVisibleItemScrollOffset
+    return (scrolledDistance / scrollableDistance).coerceIn(0f, 1f)
+}
+
+private fun estimatedGridScrollableDistance(
+    gridState: LazyGridState,
+    itemCount: Int,
+    columns: Int,
+): Float {
+    if (columns <= 0) return 0f
+    val rowStep = averageVisibleGridRowStep(gridState) ?: return 0f
+    val rowCount = (itemCount + columns - 1) / columns
+    val layoutInfo = gridState.layoutInfo
+    val viewportSize = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(0)
+    return (rowStep * rowCount - viewportSize).coerceAtLeast(0f)
+}
+
+private fun averageVisibleGridRowStep(gridState: LazyGridState): Float? {
+    val visibleItems = gridState.layoutInfo.visibleItemsInfo
+    if (visibleItems.isEmpty()) return null
+    val rowOffsets = visibleItems.map { it.offset.y }.distinct().sorted()
+    if (rowOffsets.size >= 2) {
+        return rowOffsets.zipWithNext { first, second -> second - first }
+            .filter { it > 0 }
+            .average()
+            .takeIf { !it.isNaN() }
+            ?.toFloat()
+    }
+    return visibleItems.map { it.size.height }.average().toFloat()
 }
 
 private fun listScrollProgress(

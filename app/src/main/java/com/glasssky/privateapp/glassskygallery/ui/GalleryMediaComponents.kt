@@ -56,6 +56,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -81,6 +82,8 @@ fun MediaThumbnail(
     contentScale: ContentScale = ContentScale.Crop,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val loadHandle = remember(item.uri, item.kind) { ThumbnailLoadHandle() }
     val model = remember(item.uri, item.kind) {
         ImageRequest.Builder(context)
             .data(item.uri)
@@ -90,12 +93,32 @@ fun MediaThumbnail(
             .crossfade(false)
             .build()
     }
-    AsyncImage(
-        model = model,
-        contentDescription = contentDescription,
-        modifier = modifier,
-        contentScale = contentScale,
-    )
+    DisposableEffect(loadHandle) {
+        ThumbnailLoadCoordinator.register(loadHandle)
+        onDispose { ThumbnailLoadCoordinator.unregister(loadHandle) }
+    }
+    Box(
+        modifier = modifier.onGloballyPositioned { coordinates ->
+            ThumbnailLoadCoordinator.updateDistance(
+                handle = loadHandle,
+                bounds = coordinates.boundsInRoot(),
+                viewportWidth = view.width,
+                viewportHeight = view.height,
+            )
+        },
+    ) {
+        if (loadHandle.permitted) {
+            AsyncImage(
+                model = model,
+                contentDescription = contentDescription,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = contentScale,
+                onLoading = { ThumbnailLoadCoordinator.markLoading(loadHandle) },
+                onSuccess = { ThumbnailLoadCoordinator.markComplete(loadHandle) },
+                onError = { ThumbnailLoadCoordinator.markComplete(loadHandle) },
+            )
+        }
+    }
 }
 
 @Composable

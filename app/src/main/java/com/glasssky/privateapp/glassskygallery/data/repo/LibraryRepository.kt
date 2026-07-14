@@ -101,8 +101,14 @@ class LibraryRepository(
                     } ?: item
                 }
                 LibrarySnapshot(
-                    deviceMedia = deviceMedia.sortedByDescending { it.sortTimestamp },
-                    libraryMedia = resolvedLibraryMedia.sortedByDescending { it.sortTimestamp },
+                    deviceMedia = deviceMedia.sortedWith(
+                        compareByDescending<MediaItem> { it.sortTimestamp }
+                            .thenByDescending { it.id },
+                    ),
+                    libraryMedia = resolvedLibraryMedia.sortedWith(
+                        compareByDescending<MediaItem> { it.sortTimestamp }
+                            .thenByDescending { it.id },
+                    ),
                     tagGroups = ensureDefaultGroup(tagGroups),
                     tags = tags,
                     mediaTags = mediaTagMap,
@@ -1083,7 +1089,9 @@ class LibraryRepository(
             projection,
             selection,
             args,
-            "${MediaStore.MediaColumns.DATE_MODIFIED} DESC, ${MediaStore.MediaColumns.DATE_TAKEN} DESC",
+            "${MediaStore.MediaColumns.DATE_MODIFIED} DESC, " +
+                "${MediaStore.MediaColumns.DATE_TAKEN} DESC, " +
+                "${MediaStore.Files.FileColumns._ID} DESC",
         )?.use { cursor ->
             val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
             val nameIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)

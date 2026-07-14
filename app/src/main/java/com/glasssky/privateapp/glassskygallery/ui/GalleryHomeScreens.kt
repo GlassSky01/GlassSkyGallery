@@ -319,7 +319,7 @@ fun AlbumsScreen(
                 )
             }
         }
-        GridPositionScrollbar(gridState = gridState, itemCount = albums.size)
+        GridPositionScrollbar(gridState = gridState, itemCount = albums.size, columns = 3)
     }
 }
 

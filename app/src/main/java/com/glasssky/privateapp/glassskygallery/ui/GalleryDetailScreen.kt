@@ -86,8 +86,10 @@ import com.glasssky.privateapp.glassskygallery.data.model.LibrarySnapshot
 import com.glasssky.privateapp.glassskygallery.data.model.MediaItem
 import com.glasssky.privateapp.glassskygallery.data.model.MediaKind
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -151,7 +153,6 @@ fun MediaDetailScreen(
     var showInfoDialog by rememberSaveable { mutableStateOf(false) }
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
-    var pendingPageAfterDelete by rememberSaveable { mutableIntStateOf(-1) }
     var deleteSlideDirection by remember { mutableIntStateOf(0) }
     val deleteSlideProgress = remember { Animatable(0f) }
     var pagerScrollEnabled by remember { mutableStateOf(true) }
@@ -223,18 +224,6 @@ fun MediaDetailScreen(
         onCurrentIndexChange(currentPage)
         onLoadDetails(currentItem)
     }
-    LaunchedEffect(detailItems.size, pendingPageAfterDelete) {
-        if (pendingPageAfterDelete >= 0 && detailItems.isNotEmpty()) {
-            pagerState.scrollToPage(pendingPageAfterDelete.coerceIn(0, detailItems.lastIndex))
-            pendingPageAfterDelete = -1
-            deleteSlideProgress.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(DETAIL_MEDIA_TRANSITION_DURATION_MS),
-            )
-            deleteSlideDirection = 0
-        }
-    }
-
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -493,10 +482,22 @@ fun MediaDetailScreen(
                         val replacementIndex = deletedIndex.coerceAtMost(detailItems.lastIndex)
                         val replacementId = detailItems.getOrNull(replacementIndex)?.id
                         onDeleteCommitted(deletedItem.id, replacementId)
-                        if (detailItems.isEmpty()) {
-                            onBack()
-                        } else {
-                            pendingPageAfterDelete = replacementIndex
+                        try {
+                            if (detailItems.isEmpty()) {
+                                onBack()
+                            } else {
+                                pagerState.scrollToPage(replacementIndex)
+                                deleteSlideProgress.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = tween(DETAIL_MEDIA_TRANSITION_DURATION_MS),
+                                )
+                            }
+                        } finally {
+                            withContext(NonCancellable) {
+                                deleteSlideProgress.snapTo(0f)
+                            }
+                            deleteSlideDirection = 0
+                            pagerScrollEnabled = true
                         }
                     }
                 }
