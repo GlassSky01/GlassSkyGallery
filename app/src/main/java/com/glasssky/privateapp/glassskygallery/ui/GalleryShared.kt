@@ -33,6 +33,13 @@ fun resolveAlbumItems(snapshot: LibrarySnapshot, route: Route.Album): List<Media
     route.albumKey?.let { key ->
         return snapshot.mediaForAlbum(key)
     }
+    route.searchCriteria?.let { criteria ->
+        return snapshot.search(
+            anyOf = criteria.anyTags,
+            allOf = criteria.allTags,
+            excluded = criteria.excludedTags,
+        )
+    }
 
     val categoryItems = when (val categoryKey = route.categoryKey) {
         "all-media" -> snapshot.libraryMedia

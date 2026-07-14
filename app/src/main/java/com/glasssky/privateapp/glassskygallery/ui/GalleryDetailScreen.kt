@@ -152,6 +152,8 @@ fun MediaDetailScreen(
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var pendingPageAfterDelete by rememberSaveable { mutableIntStateOf(-1) }
+    var deleteSlideDirection by remember { mutableIntStateOf(0) }
+    val deleteSlideProgress = remember { Animatable(0f) }
     var pagerScrollEnabled by remember { mutableStateOf(true) }
     val transitionProgress = remember { Animatable(0f) }
     var mediaBounds by remember { mutableStateOf<Rect?>(null) }
@@ -225,6 +227,11 @@ fun MediaDetailScreen(
         if (pendingPageAfterDelete >= 0 && detailItems.isNotEmpty()) {
             pagerState.scrollToPage(pendingPageAfterDelete.coerceIn(0, detailItems.lastIndex))
             pendingPageAfterDelete = -1
+            deleteSlideProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(DETAIL_MEDIA_TRANSITION_DURATION_MS),
+            )
+            deleteSlideDirection = 0
         }
     }
 
@@ -234,6 +241,7 @@ fun MediaDetailScreen(
             .background(Color.Black.copy(alpha = transitionProgress.value.coerceIn(0f, 1f))),
     ) {
         val unit = maxHeight / 13
+        val detailWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
         val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val transitionFinished = transitionProgress.value >= 0.999f && !exiting
         val chromeVisible = showChrome && !exiting
@@ -249,8 +257,12 @@ fun MediaDetailScreen(
             HorizontalPager(
                 state = pagerState,
                 key = { page -> detailItems[page].id },
-                modifier = Modifier.fillMaxSize(),
-                userScrollEnabled = pagerScrollEnabled,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationX = detailWidthPx * deleteSlideDirection * deleteSlideProgress.value
+                    },
+                userScrollEnabled = pagerScrollEnabled && deleteSlideDirection == 0,
                 flingBehavior = PagerDefaults.flingBehavior(
                     state = pagerState,
                     snapPositionalThreshold = 0.25f,
@@ -473,14 +485,19 @@ fun MediaDetailScreen(
                     if (!deleted) return@onDeleteItem
                     val deletedIndex = detailItems.indexOfFirst { it.id == deletedItem.id }
                     if (deletedIndex < 0) return@onDeleteItem
-                    detailItems.removeAt(deletedIndex)
-                    val replacementIndex = deletedIndex.coerceAtMost(detailItems.lastIndex)
-                    val replacementId = detailItems.getOrNull(replacementIndex)?.id
-                    onDeleteCommitted(deletedItem.id, replacementId)
-                    if (detailItems.isEmpty()) {
-                        onBack()
-                    } else {
-                        pendingPageAfterDelete = replacementIndex
+                    val hasRightItem = deletedIndex < detailItems.lastIndex
+                    detailScope.launch {
+                        deleteSlideDirection = if (hasRightItem) 1 else -1
+                        deleteSlideProgress.snapTo(1f)
+                        detailItems.removeAt(deletedIndex)
+                        val replacementIndex = deletedIndex.coerceAtMost(detailItems.lastIndex)
+                        val replacementId = detailItems.getOrNull(replacementIndex)?.id
+                        onDeleteCommitted(deletedItem.id, replacementId)
+                        if (detailItems.isEmpty()) {
+                            onBack()
+                        } else {
+                            pendingPageAfterDelete = replacementIndex
+                        }
                     }
                 }
             },

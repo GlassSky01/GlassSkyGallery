@@ -52,7 +52,7 @@ fun HomeScreen(
     onSwitchTab: (BottomTab) -> Unit,
     onOpenAlbum: (AlbumSummary) -> Unit,
     onOpenCategory: (CategorySummary) -> Unit,
-    onOpenSearchResults: (List<MediaItem>, String) -> Unit,
+    onOpenSearchResults: (String) -> Unit,
     onOpenDetail: (List<MediaItem>, Int, String, Set<Long>?, Map<Long, Rect>) -> Unit,
     onImport: (List<MediaItem>, Set<Long>) -> Unit,
     onCompress: (List<MediaItem>) -> Unit,
@@ -84,6 +84,7 @@ fun HomeScreen(
     onReorderGroups: (List<Long>) -> Unit,
     onMoveAndReorderTag: (Long, Long, List<Long>) -> Unit,
     categoriesScrollState: LazyListState,
+    detailPreviewFocusId: Long? = null,
     selectionIdsOverride: Set<Long>? = null,
 ) {
     var imageSelectionMode by rememberSaveable { mutableStateOf(false) }
@@ -99,9 +100,6 @@ fun HomeScreen(
         if (currentTab == BottomTab.Images && detailReturnRequest != null) {
             imageSelectionMode = detailReturnRequest.selectedIds != null
             selectedImageIds = detailReturnRequest.selectedIds.orEmpty()
-            if (!detailReturnRequest.repositionPreview) {
-                onDetailReturnHandled()
-            }
         }
     }
 
@@ -170,9 +168,8 @@ fun HomeScreen(
                 listState = imagesListState,
                 initialPositionApplied = imagesInitialPositionApplied,
                 onInitialPositionApplied = onImagesInitialPositionApplied,
-                focusMediaId = detailReturnRequest
-                    ?.takeIf { it.repositionPreview }
-                    ?.mediaId,
+                focusMediaId = detailPreviewFocusId ?: detailReturnRequest?.focusMediaId,
+                consumeFocusRequest = detailReturnRequest != null,
                 onFocusMediaHandled = onDetailReturnHandled,
                 onPreviewBoundsChanged = onPreviewBoundsChanged,
             )
@@ -337,7 +334,7 @@ fun CategoriesScreen(
     onAllTagsChange: (Set<Long>) -> Unit,
     onExcludedTagsChange: (Set<Long>) -> Unit,
     onOpenCategory: (CategorySummary) -> Unit,
-    onOpenSearchResults: (List<MediaItem>, String) -> Unit,
+    onOpenSearchResults: (String) -> Unit,
     onReplaceTags: (List<Long>, Set<Long>) -> Unit,
     onAddTags: (List<Long>, Set<Long>) -> Unit,
     onRemoveTags: (List<Long>, Set<Long>) -> Unit,
@@ -402,7 +399,7 @@ fun CategoriesScreen(
                     onOpenAnyPicker = { anyDialog = true },
                     onOpenAllPicker = { allDialog = true },
                     onOpenExcludedPicker = { excludedDialog = true },
-                    onViewResults = { onOpenSearchResults(results, "标签查看") },
+                    onViewResults = { onOpenSearchResults("标签查看") },
                 )
             }
 

@@ -7,8 +7,8 @@
 package com.glasssky.privateapp.glassskygallery.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -36,12 +36,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
@@ -84,6 +87,7 @@ fun AlbumScreen(
     onDetailReturnHandled: () -> Unit,
     onPreviewBoundsChanged: (Long, Rect) -> Unit,
     selectionIdsOverride: Set<Long>? = null,
+    detailPreviewFocusId: Long? = null,
 ) {
     var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
@@ -109,29 +113,107 @@ fun AlbumScreen(
     val selectedItems = remember(gridItems, displayedSelectedIds) { gridItems.filter { it.id in displayedSelectedIds } }
     var previousGridItems by remember { mutableStateOf(gridItems) }
     var removalOverlays by remember { mutableStateOf(emptyList<RemovedMediaOverlay>()) }
+    var returnTransitionSeed by remember { mutableStateOf<ReturnTransitionSeed?>(null) }
+    var returnTransitionOverlays by remember { mutableStateOf(emptyList<ReturnGridOverlay>()) }
+    val returnTransitionProgress = remember { Animatable(0f) }
+    var returnTransitionActive by remember { mutableStateOf(false) }
     var gridBounds by remember { mutableStateOf(Rect.Zero) }
 
-    LaunchedEffect(detailReturnRequest, gridItems) {
-        detailReturnRequest?.let { request ->
-            selectionMode = request.selectedIds != null
-            selectedIds = request.selectedIds.orEmpty()
-            val mediaId = request.mediaId
-            if (request.repositionPreview) {
-                if (mediaId == null) {
-                    if (gridItems.isNotEmpty()) gridState.scrollToItem(0)
-                } else {
-                    val itemIndex = gridItems.indexOfFirst { it.id == mediaId }
-                    if (itemIndex >= 0) {
-                        gridState.ensureAlbumItemFullyVisible(itemIndex)
-                    }
-                }
-            }
-            onDetailReturnHandled()
+    LaunchedEffect(detailPreviewFocusId, gridItems.map { it.id }) {
+        val focusId = detailPreviewFocusId ?: return@LaunchedEffect
+        val itemIndex = gridItems.indexOfFirst { it.id == focusId }
+        if (itemIndex >= 0) {
+            gridState.ensureAlbumItemFullyVisible(itemIndex)
         }
     }
 
-    LaunchedEffect(gridItems.map { it.id }) {
-        if (gridItems.size < previousGridItems.size) {
+    LaunchedEffect(detailReturnRequest) {
+        val request = detailReturnRequest ?: return@LaunchedEffect
+        selectionMode = request.selectedIds != null
+        selectedIds = request.selectedIds.orEmpty()
+        request.focusMediaId?.let { mediaId ->
+            val itemIndex = gridItems.indexOfFirst { it.id == mediaId }
+            if (itemIndex >= 0) {
+                gridState.ensureAlbumItemFullyVisible(itemIndex)
+            }
+        }
+        withFrameNanos { }
+        withFrameNanos { }
+        val visibleSourceBounds = visibleAlbumItemBounds(
+            gridState = gridState,
+            items = gridItems,
+            containerBounds = gridBounds,
+        )
+        returnTransitionSeed = ReturnTransitionSeed(
+            sourceItems = gridItems,
+            sourceBounds = visibleSourceBounds,
+            liveAnchorMediaId = request.liveAnchorMediaId,
+        )
+        returnTransitionOverlays = gridItems.mapNotNull { item ->
+            visibleSourceBounds[item.id]?.let { bounds ->
+                ReturnGridOverlay(item, bounds, bounds, disappears = false)
+            }
+        }
+        returnTransitionProgress.snapTo(0f)
+        returnTransitionActive = true
+        onDetailReturnHandled()
+    }
+
+    LaunchedEffect(
+        returnTransitionSeed,
+        detailReturnRequest,
+        gridItems.map { it.id },
+    ) {
+        val seed = returnTransitionSeed ?: return@LaunchedEffect
+        if (detailReturnRequest != null) return@LaunchedEffect
+        val anchorIndex = seed.liveAnchorMediaId?.let { mediaId ->
+            gridItems.indexOfFirst { it.id == mediaId }.takeIf { it >= 0 }
+        }
+        if (anchorIndex != null) {
+            gridState.ensureAlbumItemFullyVisible(anchorIndex)
+        } else {
+            gridState.scrollToItem(0)
+        }
+        withFrameNanos { }
+        withFrameNanos { }
+        val targetIds = gridItems.mapTo(hashSetOf()) { it.id }
+        val targetItems = gridItems.associateBy { it.id }
+        val targetBounds = visibleAlbumItemBounds(
+            gridState = gridState,
+            items = gridItems,
+            containerBounds = gridBounds,
+        )
+        val sourceItems = seed.sourceItems.associateBy { it.id }
+        val overlayIds = linkedSetOf<Long>().apply {
+            addAll(seed.sourceBounds.keys)
+            addAll(targetBounds.keys)
+        }
+        returnTransitionOverlays = overlayIds.mapNotNull { mediaId ->
+            val item = targetItems[mediaId] ?: sourceItems[mediaId] ?: return@mapNotNull null
+            val sourceBounds = seed.sourceBounds[mediaId] ?: targetBounds[mediaId] ?: return@mapNotNull null
+            ReturnGridOverlay(
+                item = item,
+                sourceBounds = sourceBounds,
+                targetBounds = targetBounds[mediaId] ?: sourceBounds,
+                disappears = mediaId !in targetIds || mediaId !in targetBounds,
+            )
+        }
+        returnTransitionProgress.snapTo(0f)
+        returnTransitionProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = GALLERY_ITEM_REMOVAL_ANIMATION_DURATION_MS,
+                easing = FastOutSlowInEasing,
+            ),
+        )
+        returnTransitionOverlays = emptyList()
+        returnTransitionSeed = null
+        returnTransitionActive = false
+        previousGridItems = gridItems
+    }
+
+    LaunchedEffect(gridItems.map { it.id }, returnTransitionActive) {
+        if (!returnTransitionActive && gridItems.size < previousGridItems.size) {
             val retainedIds = gridItems.mapTo(hashSetOf()) { it.id }
             removalOverlays = previousGridItems.mapNotNull { item ->
                 if (item.id in retainedIds) return@mapNotNull null
@@ -147,7 +229,9 @@ fun AlbumScreen(
             delay(GALLERY_ITEM_REMOVAL_ANIMATION_DURATION_MS.toLong())
             removalOverlays = emptyList()
         }
-        previousGridItems = gridItems
+        if (!returnTransitionActive) {
+            previousGridItems = gridItems
+        }
     }
 
     BackHandler(enabled = selectionMode || coverPickMode) {
@@ -164,7 +248,22 @@ fun AlbumScreen(
     }
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .then(
+                if (returnTransitionActive) {
+                    Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                event.changes.forEach { change -> change.consume() }
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            ),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             if (displayedSelectionMode) {
@@ -307,12 +406,20 @@ fun AlbumScreen(
                             item = item,
                             selected = displayedSelectedIds.contains(item.id),
                             showSelectionControls = displayedSelectionMode,
-                            modifier = Modifier.animateItemPlacement(
-                                animationSpec = tween(
-                                    durationMillis = GALLERY_ITEM_REMOVAL_ANIMATION_DURATION_MS,
-                                    easing = FastOutSlowInEasing,
+                            modifier = Modifier
+                                .graphicsLayer { alpha = if (returnTransitionActive) 0f else 1f }
+                                .then(
+                                    if (returnTransitionActive) {
+                                        Modifier
+                                    } else {
+                                        Modifier.animateItemPlacement(
+                                            animationSpec = tween(
+                                                durationMillis = GALLERY_ITEM_REMOVAL_ANIMATION_DURATION_MS,
+                                                easing = FastOutSlowInEasing,
+                                            ),
+                                        )
+                                    },
                                 ),
-                            ),
                             onClick = { bounds ->
                                 previewBounds[item.id] = bounds
                                 when {
@@ -385,11 +492,37 @@ fun AlbumScreen(
                     )
                 }
 
+                returnTransitionOverlays.forEach { overlay ->
+                    ReturnGridOverlay(
+                        overlay = overlay,
+                        containerBounds = gridBounds,
+                        progress = returnTransitionProgress.value,
+                        selected = overlay.item.id in displayedSelectedIds,
+                        showSelectionControls = displayedSelectionMode,
+                    )
+                }
+
                 GridPositionScrollbar(
                     gridState = gridState,
                     itemCount = gridItems.size + 1,
                     bottomPadding = 136.dp,
                 )
+
+                if (returnTransitionActive) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(Float.MAX_VALUE)
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        event.changes.forEach { change -> change.consume() }
+                                    }
+                                }
+                            },
+                    )
+                }
             }
         }
     }
@@ -497,36 +630,6 @@ fun AlbumScreen(
     }
 }
 
-private suspend fun LazyGridState.ensureAlbumItemFullyVisible(index: Int) {
-    val layoutInfo = layoutInfo
-    val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
-    if (visibleItem != null) {
-        val topDelta = visibleItem.offset.y - layoutInfo.viewportStartOffset
-        val bottomDelta = visibleItem.offset.y + visibleItem.size.height - layoutInfo.viewportEndOffset
-        when {
-            topDelta < 0 -> animateScrollBy(topDelta.toFloat())
-            bottomDelta > 0 -> animateScrollBy(bottomDelta.toFloat())
-        }
-        return
-    }
-
-    val firstVisible = layoutInfo.visibleItemsInfo.minOfOrNull { it.index } ?: firstVisibleItemIndex
-    if (index < firstVisible) {
-        scrollToItem(index)
-    } else {
-        val estimatedSize = layoutInfo.visibleItemsInfo
-            .filter { it.size.height > 0 }
-            .map { it.size.height }
-            .average()
-            .takeIf { !it.isNaN() }
-            ?.toInt()
-            ?: 0
-        val desiredOffset = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset - estimatedSize)
-            .coerceAtLeast(0)
-        scrollToItem(index, -desiredOffset)
-    }
-}
-
 private data class RemovedMediaOverlay(
     val item: MediaItem,
     val bounds: Rect,
@@ -571,4 +674,126 @@ private fun RemovedMediaOverlay(
             }
             .zIndex(2f),
     )
+}
+
+private data class ReturnTransitionSeed(
+    val sourceItems: List<MediaItem>,
+    val sourceBounds: Map<Long, Rect>,
+    val liveAnchorMediaId: Long?,
+)
+
+private data class ReturnGridOverlay(
+    val item: MediaItem,
+    val sourceBounds: Rect,
+    val targetBounds: Rect,
+    val disappears: Boolean,
+)
+
+@Composable
+private fun ReturnGridOverlay(
+    overlay: ReturnGridOverlay,
+    containerBounds: Rect,
+    progress: Float,
+    selected: Boolean,
+    showSelectionControls: Boolean,
+) {
+    if (containerBounds == Rect.Zero) return
+    val density = LocalDensity.current
+    val animatedProgress = progress.coerceIn(0f, 1f)
+    val animatedBounds = interpolateGridRect(
+        start = overlay.sourceBounds,
+        end = overlay.targetBounds,
+        fraction = animatedProgress,
+    )
+    val width = with(density) { animatedBounds.width.toDp() }
+    val height = with(density) { animatedBounds.height.toDp() }
+    MediaGridCell(
+        item = overlay.item,
+        selected = selected,
+        showSelectionControls = showSelectionControls,
+        modifier = Modifier
+            .offset {
+                IntOffset(
+                    x = (animatedBounds.left - containerBounds.left).roundToInt(),
+                    y = (animatedBounds.top - containerBounds.top).roundToInt(),
+                )
+            }
+            .size(width, height)
+            .graphicsLayer {
+                if (overlay.disappears) {
+                    scaleX = 1f - animatedProgress * 0.5f
+                    scaleY = 1f - animatedProgress * 0.5f
+                    alpha = 1f - animatedProgress
+                    transformOrigin = TransformOrigin.Center
+                }
+            }
+            .zIndex(3f),
+        onClick = {},
+        onLongClick = {},
+        onExpand = {},
+        onToggleSelected = {},
+        onBoundsChanged = {},
+    )
+}
+
+private fun interpolateGridRect(start: Rect, end: Rect, fraction: Float): Rect = Rect(
+    left = start.left + (end.left - start.left) * fraction,
+    top = start.top + (end.top - start.top) * fraction,
+    right = start.right + (end.right - start.right) * fraction,
+    bottom = start.bottom + (end.bottom - start.bottom) * fraction,
+)
+
+private fun visibleAlbumItemBounds(
+    gridState: LazyGridState,
+    items: List<MediaItem>,
+    containerBounds: Rect,
+): Map<Long, Rect> {
+    if (containerBounds == Rect.Zero) return emptyMap()
+    return buildMap {
+        gridState.layoutInfo.visibleItemsInfo.forEach { info ->
+            val item = items.getOrNull(info.index) ?: return@forEach
+            val bounds = Rect(
+                left = containerBounds.left + info.offset.x,
+                top = containerBounds.top + info.offset.y,
+                right = containerBounds.left + info.offset.x + info.size.width,
+                bottom = containerBounds.top + info.offset.y + info.size.height,
+            )
+            if (bounds.width > 0f && bounds.height > 0f && bounds.overlaps(containerBounds)) {
+                put(item.id, bounds)
+            }
+        }
+    }
+}
+
+private suspend fun LazyGridState.ensureAlbumItemFullyVisible(index: Int) {
+    val currentLayoutInfo = layoutInfo
+    val visibleItem = currentLayoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+    if (visibleItem != null) {
+        val topDelta = visibleItem.offset.y - currentLayoutInfo.viewportStartOffset
+        val bottomDelta = visibleItem.offset.y + visibleItem.size.height - currentLayoutInfo.viewportEndOffset
+        when {
+            topDelta < 0 -> animateScrollBy(topDelta.toFloat())
+            bottomDelta > 0 -> animateScrollBy(bottomDelta.toFloat())
+        }
+        return
+    }
+
+    val firstVisible = currentLayoutInfo.visibleItemsInfo.minOfOrNull { it.index } ?: firstVisibleItemIndex
+    if (index < firstVisible) {
+        scrollToItem(index)
+    } else {
+        val estimatedSize = currentLayoutInfo.visibleItemsInfo
+            .filter { it.size.height > 0 }
+            .map { it.size.height }
+            .average()
+            .takeIf { !it.isNaN() }
+            ?.toInt()
+            ?: 0
+        val desiredOffset = (
+            currentLayoutInfo.viewportEndOffset -
+                currentLayoutInfo.viewportStartOffset -
+                estimatedSize
+            ).coerceAtLeast(0)
+        scrollToItem(index, -desiredOffset)
+    }
 }

@@ -253,8 +253,6 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                 }
 
                 is Route.Detail -> Box(modifier = Modifier.fillMaxSize()) {
-                    val previewReturnRequest = uiState.detailReturnRequest
-                        ?.takeUnless { it.releaseCategorySnapshot }
                     when (val previewRoute = route.backRoute) {
                         is Route.Home -> HomeScreen(
                             modifier = Modifier.fillMaxSize(),
@@ -294,13 +292,14 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                             albumsGridState = albumsGridState,
                             imagesInitialPositionApplied = imagesInitialPositionApplied,
                             onImagesInitialPositionApplied = { imagesInitialPositionApplied = true },
-                            detailReturnRequest = previewReturnRequest,
+                            detailReturnRequest = null,
                             onDetailReturnHandled = viewModel::consumeDetailReturnRequest,
                             onPreviewBoundsChanged = viewModel::updateDetailPreviewBounds,
                             onReorderGroups = viewModel::reorderTagGroups,
                             onMoveAndReorderTag = viewModel::moveAndReorderTag,
                             categoriesScrollState = categoriesScrollState,
                             selectionIdsOverride = route.selectedIds,
+                            detailPreviewFocusId = route.items.getOrNull(route.currentIndex)?.id,
                         )
 
                         is Route.Album -> {
@@ -344,10 +343,11 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                                 onSetAlbumCover = viewModel::setAlbumCover,
                                 onCreateTag = viewModel::createTag,
                                 onCreateTagGroup = viewModel::createTagGroup,
-                                detailReturnRequest = previewReturnRequest,
+                                detailReturnRequest = null,
                                 onDetailReturnHandled = viewModel::consumeDetailReturnRequest,
                                 onPreviewBoundsChanged = viewModel::updateDetailPreviewBounds,
                                 selectionIdsOverride = route.selectedIds,
+                                detailPreviewFocusId = route.items.getOrNull(route.currentIndex)?.id,
                             )
                         }
 

@@ -37,12 +37,26 @@ enum class MediaCopyMode {
     Deep,
 }
 
+data class TagSearchCriteria(
+    val anyTags: Set<Long>,
+    val allTags: Set<Long>,
+    val excludedTags: Set<Long>,
+)
+
+data class DetailPreviewAnchors(
+    val currentLegalMediaId: Long? = null,
+    val leftLegalMediaId: Long? = null,
+    val rightLegalMediaId: Long? = null,
+    val liveAnchorMediaId: Long? = null,
+)
+
 sealed interface Route {
     data class Home(val tab: BottomTab) : Route
     data class Album(
         val title: String,
         val albumKey: String? = null,
         val categoryKey: String? = null,
+        val searchCriteria: TagSearchCriteria? = null,
         val itemsOverride: List<MediaItem>? = null,
         val editable: Boolean = false,
         val backTab: BottomTab = BottomTab.Albums,
@@ -57,14 +71,16 @@ sealed interface Route {
         val selectedIds: Set<Long>?,
         val previewBounds: Map<Long, Rect>,
         val backRoute: Route,
+        val liveBackRoute: Route,
+        val previewAnchors: DetailPreviewAnchors,
     ) : Route
 }
 
 data class DetailReturnRequest(
-    val mediaId: Long?,
     val selectedIds: Set<Long>?,
-    val releaseCategorySnapshot: Boolean = false,
-    val repositionPreview: Boolean = true,
+    val targetRoute: Route,
+    val focusMediaId: Long?,
+    val liveAnchorMediaId: Long?,
 )
 
 data class GalleryUiState(
@@ -167,12 +183,16 @@ class GalleryViewModel(
         }
     }
 
-    fun openSearchResults(items: List<MediaItem>, title: String = "查看") {
-        _uiState.update {
-            it.copy(
+    fun openSearchResults(title: String = "查看") {
+        _uiState.update { state ->
+            state.copy(
                 route = Route.Album(
                     title = title,
-                    itemsOverride = items,
+                    searchCriteria = TagSearchCriteria(
+                        anyTags = state.anyTags,
+                        allTags = state.allTags,
+                        excludedTags = state.excludedTags,
+                    ),
                     editable = true,
                     backTab = BottomTab.Categories,
                 ),
@@ -223,60 +243,62 @@ class GalleryViewModel(
         selectedIds: Set<Long>? = null,
         previewBounds: Map<Long, Rect> = emptyMap(),
     ) {
-        val currentRoute = _uiState.value.route
-        val detailBackRoute = if (currentRoute is Route.Album && currentRoute.categoryKey != null) {
-            currentRoute.copy(itemsOverride = items)
-        } else {
-            currentRoute
-        }
-        _uiState.update {
-            it.copy(
-                route = Route.Detail(
-                    items = items,
-                    startIndex = index,
-                    currentIndex = index,
-                    title = title,
-                    editable = editable,
-                    allowImport = allowImport,
-                    selectedIds = selectedIds,
-                    previewBounds = previewBounds,
-                    backRoute = detailBackRoute,
-                ),
-            )
+        _uiState.update { state ->
+            val sourceRoute = state.route
+            val frozenBackRoute = when (sourceRoute) {
+                is Route.Album -> sourceRoute.copy(itemsOverride = items)
+                else -> sourceRoute
+            }
+            val liveBackRoute = when (sourceRoute) {
+                is Route.Album -> sourceRoute.copy(itemsOverride = null)
+                else -> sourceRoute
+            }
+            val detailRoute = Route.Detail(
+                items = items,
+                startIndex = index,
+                currentIndex = index,
+                title = title,
+                editable = editable,
+                allowImport = allowImport,
+                selectedIds = selectedIds,
+                previewBounds = previewBounds,
+                backRoute = frozenBackRoute,
+                liveBackRoute = liveBackRoute,
+                previewAnchors = DetailPreviewAnchors(),
+            ).withUpdatedPreviewAnchors(state.snapshot, state.sortMode)
+            state.copy(route = detailRoute, detailReturnRequest = null)
         }
     }
 
     fun navigateBack() {
-        val route = _uiState.value.route
-        val fallback = when (route) {
-            is Route.Detail -> route.backRoute
-            is Route.Album -> Route.Home(route.backTab)
-            is Route.Home -> route
+        _uiState.update { state ->
+            when (val route = state.route) {
+                is Route.Detail -> {
+                    val refreshedRoute = route.withUpdatedPreviewAnchors(state.snapshot, state.sortMode)
+                    state.copy(
+                        route = refreshedRoute.backRoute,
+                        detailReturnRequest = buildDetailReturnRequest(refreshedRoute),
+                    )
+                }
+
+                is Route.Album -> state.copy(
+                    route = Route.Home(route.backTab),
+                    detailReturnRequest = null,
+                )
+
+                is Route.Home -> state
+            }
         }
-        val returnRequest = if (route is Route.Detail) {
-            buildDetailReturnRequest(
-                route = route,
-                releaseCategorySnapshot = true,
-            )
-        } else {
-            null
-        }
-        _uiState.update { it.copy(route = fallback, detailReturnRequest = returnRequest) }
     }
 
     fun updateDetailCurrentIndex(index: Int) {
         _uiState.update { state ->
             val route = state.route as? Route.Detail ?: return@update state
-            val currentIndex = index.coerceIn(route.items.indices)
-            val currentMediaId = route.items[currentIndex].id
-            val updatedRoute = route.copy(currentIndex = currentIndex)
-            state.copy(
-                route = updatedRoute,
-                detailReturnRequest = DetailReturnRequest(
-                    mediaId = currentMediaId,
-                    selectedIds = route.selectedIds,
-                ),
-            )
+            if (route.items.isEmpty()) return@update state
+            val updatedRoute = route.copy(
+                currentIndex = index.coerceIn(route.items.indices),
+            ).withUpdatedPreviewAnchors(state.snapshot, state.sortMode)
+            state.copy(route = updatedRoute)
         }
     }
 
@@ -302,60 +324,32 @@ class GalleryViewModel(
         _uiState.update { state ->
             val route = state.route as? Route.Detail ?: return@update state
             val remainingItems = route.items.filterNot { it.id == mediaId }
-            val updatedBackRoute = when (val backRoute = route.backRoute) {
-                is Route.Album -> backRoute.copy(
-                    itemsOverride = backRoute.itemsOverride?.filterNot { it.id == mediaId },
-                )
-
-                else -> backRoute
-            }
+            val updatedBackRoute = route.backRoute.withoutPreviewMedia(mediaId)
+            val updatedLiveBackRoute = route.liveBackRoute.withoutPreviewMedia(mediaId)
             val updatedSelectedIds = route.selectedIds?.minus(mediaId)
-            if (remainingItems.isEmpty()) {
-                state.copy(
-                    route = route.copy(
-                        items = emptyList(),
-                        startIndex = 0,
-                        currentIndex = 0,
-                        selectedIds = updatedSelectedIds,
-                        backRoute = updatedBackRoute,
-                    ),
-                    detailReturnRequest = null,
-                )
+            val replacementIndex = if (remainingItems.isEmpty()) {
+                0
             } else {
-                val replacementIndex = remainingItems.indexOfFirst { it.id == replacementMediaId }
+                remainingItems.indexOfFirst { it.id == replacementMediaId }
                     .takeIf { it >= 0 }
                     ?: route.currentIndex.coerceIn(remainingItems.indices)
-                state.copy(
-                    route = route.copy(
-                        items = remainingItems,
-                        startIndex = replacementIndex,
-                        currentIndex = replacementIndex,
-                        selectedIds = updatedSelectedIds,
-                        backRoute = updatedBackRoute,
-                    ),
-                    detailReturnRequest = DetailReturnRequest(
-                        mediaId = remainingItems[replacementIndex].id,
-                        selectedIds = updatedSelectedIds,
-                    ),
-                )
             }
+            val updatedRoute = route.copy(
+                items = remainingItems,
+                startIndex = replacementIndex,
+                currentIndex = replacementIndex,
+                selectedIds = updatedSelectedIds,
+                backRoute = updatedBackRoute,
+                liveBackRoute = updatedLiveBackRoute,
+            ).withUpdatedPreviewAnchors(state.snapshot, state.sortMode)
+            state.copy(route = updatedRoute, detailReturnRequest = null)
         }
     }
 
     fun consumeDetailReturnRequest() {
         _uiState.update { state ->
-            val request = state.detailReturnRequest
-            val route = state.route
-            val releasedRoute = if (
-                request?.releaseCategorySnapshot == true &&
-                route is Route.Album &&
-                route.categoryKey != null
-            ) {
-                route.copy(itemsOverride = null)
-            } else {
-                route
-            }
-            state.copy(route = releasedRoute, detailReturnRequest = null)
+            val request = state.detailReturnRequest ?: return@update state
+            state.copy(route = request.targetRoute, detailReturnRequest = null)
         }
     }
 
@@ -539,13 +533,19 @@ class GalleryViewModel(
                     )
                 }
             } else {
+                val deletedIds = items.mapTo(hashSetOf()) { it.id }
+                _uiState.update { state ->
+                    state.copy(snapshot = state.snapshot.withoutMediaIds(deletedIds))
+                }
+                onCompleted(true)
                 launchBusyOperation(
                     title = "正在删除图片",
                     successText = successText,
                     showOverlay = showProgress,
-                    onResult = onCompleted,
-                    optimisticSnapshot = { snapshot ->
-                        snapshot.withoutMediaIds(items.mapTo(hashSetOf()) { it.id })
+                    onResult = { succeeded ->
+                        if (!succeeded) {
+                            viewModelScope.launch { repository.refresh() }
+                        }
                     },
                 ) { onProgress ->
                     repository.deleteMedia(items, onProgress)
@@ -567,7 +567,6 @@ class GalleryViewModel(
         pendingDeleteShowProgress = true
         pendingDeleteItems = emptyList()
         if (!granted) {
-            _uiState.update { it.copy(message = "已取消删除") }
             onCompleted(false)
             return
         }
@@ -825,18 +824,58 @@ class GalleryViewModel(
         )
     }
 
-    private fun buildDetailReturnRequest(
-        route: Route.Detail,
-        releaseCategorySnapshot: Boolean = false,
-    ): DetailReturnRequest {
-        val currentMediaId = route.items
-            .getOrNull(route.currentIndex.coerceAtLeast(0))
-            ?.id
-        return DetailReturnRequest(
-            mediaId = currentMediaId,
-            selectedIds = route.selectedIds,
-            releaseCategorySnapshot = releaseCategorySnapshot,
-            repositionPreview = !releaseCategorySnapshot,
+    private fun Route.Detail.withUpdatedPreviewAnchors(
+        snapshot: LibrarySnapshot,
+        sortMode: SortMode,
+    ): Route.Detail {
+        val liveItems = previewItemsForRoute(snapshot, liveBackRoute, sortMode)
+        val liveIds = liveItems.mapTo(hashSetOf()) { it.id }
+        val index = currentIndex.takeIf { it in items.indices }
+        val currentId = index?.let { items[it].id }
+        val leftId = index?.let { items.getOrNull(it - 1)?.id }
+        val rightId = index?.let { items.getOrNull(it + 1)?.id }
+        val currentLegalId = currentId
+            ?.takeIf { it in liveIds }
+            ?: previewAnchors.currentLegalMediaId?.takeIf { it in liveIds }
+        val leftLegalId = leftId
+            ?.takeIf { it in liveIds }
+            ?: previewAnchors.leftLegalMediaId?.takeIf { it in liveIds }
+        val rightLegalId = rightId
+            ?.takeIf { it in liveIds }
+            ?: previewAnchors.rightLegalMediaId?.takeIf { it in liveIds }
+        return copy(
+            previewAnchors = DetailPreviewAnchors(
+                currentLegalMediaId = currentLegalId,
+                leftLegalMediaId = leftLegalId,
+                rightLegalMediaId = rightLegalId,
+                liveAnchorMediaId = currentLegalId
+                    ?: leftLegalId
+                    ?: rightLegalId
+                    ?: liveItems.lastOrNull()?.id,
+            ),
         )
     }
+
+    private fun previewItemsForRoute(
+        snapshot: LibrarySnapshot,
+        route: Route,
+        sortMode: SortMode,
+    ): List<MediaItem> = when (route) {
+        is Route.Home -> if (route.tab == BottomTab.Images) snapshot.deviceMedia.reversed() else emptyList()
+        is Route.Album -> sortItems(resolveAlbumItems(snapshot, route), sortMode).reversed()
+        is Route.Detail -> route.items
+    }
+
+    private fun Route.withoutPreviewMedia(mediaId: Long): Route = when (this) {
+        is Route.Album -> copy(itemsOverride = itemsOverride?.filterNot { it.id == mediaId })
+        else -> this
+    }
+
+    private fun buildDetailReturnRequest(route: Route.Detail): DetailReturnRequest =
+        DetailReturnRequest(
+            selectedIds = route.selectedIds,
+            targetRoute = route.liveBackRoute,
+            focusMediaId = route.items.getOrNull(route.currentIndex)?.id,
+            liveAnchorMediaId = route.previewAnchors.liveAnchorMediaId,
+        )
 }

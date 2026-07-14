@@ -1,8 +1,8 @@
 package com.glasssky.privateapp.glassskygallery.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -52,6 +52,7 @@ fun EnhancedImagesScreen(
     initialPositionApplied: Boolean,
     onInitialPositionApplied: () -> Unit,
     focusMediaId: Long?,
+    consumeFocusRequest: Boolean,
     onFocusMediaHandled: () -> Unit,
     onPreviewBoundsChanged: (Long, Rect) -> Unit,
 ) {
@@ -110,7 +111,9 @@ fun EnhancedImagesScreen(
             if (rowIndex >= 0) {
                 listState.ensureItemFullyVisible(rowIndex)
             }
-            onFocusMediaHandled()
+            if (consumeFocusRequest) {
+                onFocusMediaHandled()
+            }
         }
     }
 
