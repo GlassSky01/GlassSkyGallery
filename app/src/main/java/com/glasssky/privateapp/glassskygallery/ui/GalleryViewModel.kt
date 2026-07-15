@@ -73,6 +73,7 @@ sealed interface Route {
         val backRoute: Route,
         val liveBackRoute: Route,
         val previewAnchors: DetailPreviewAnchors,
+        val previewRemovalAnimationMediaIds: Set<Long> = emptySet(),
     ) : Route
 }
 
@@ -82,6 +83,7 @@ data class DetailReturnRequest(
     val targetRoute: Route,
     val focusMediaId: Long?,
     val liveAnchorMediaId: Long?,
+    val animatedRemovalIds: Set<Long>,
 )
 
 data class GalleryUiState(
@@ -283,7 +285,11 @@ class GalleryViewModel(
                     val refreshedRoute = route.withUpdatedPreviewAnchors(state.snapshot, state.sortMode)
                     state.copy(
                         route = refreshedRoute.backRoute,
-                        detailReturnRequest = buildDetailReturnRequest(refreshedRoute),
+                        detailReturnRequest = buildDetailReturnRequest(
+                            refreshedRoute,
+                            state.snapshot,
+                            state.sortMode,
+                        ),
                     )
                 }
 
@@ -422,6 +428,31 @@ class GalleryViewModel(
         tagIds: Set<Long>,
         showProgress: Boolean = true,
     ) {
+        _uiState.update { state ->
+            val route = state.route as? Route.Detail ?: return@update state
+            val updatedSnapshot = state.snapshot.withUpdatedMediaTags(mediaIds) { tagIds }
+            val liveIdsBefore = previewItemsForRoute(
+                state.snapshot,
+                route.liveBackRoute,
+                state.sortMode,
+            ).mapTo(hashSetOf()) { it.id }
+            val liveIdsAfter = previewItemsForRoute(
+                updatedSnapshot,
+                route.liveBackRoute,
+                state.sortMode,
+            ).mapTo(hashSetOf()) { it.id }
+            val newlyIllegalIds = mediaIds.toSet().intersect(liveIdsBefore) - liveIdsAfter
+            if (newlyIllegalIds.isEmpty()) {
+                state
+            } else {
+                state.copy(
+                    route = route.copy(
+                        previewRemovalAnimationMediaIds =
+                            route.previewRemovalAnimationMediaIds + newlyIllegalIds,
+                    ),
+                )
+            }
+        }
         progressRepositoryTask(
             title = "正在保存分类",
             successText = "分类已保存",
@@ -881,12 +912,24 @@ class GalleryViewModel(
         else -> this
     }
 
-    private fun buildDetailReturnRequest(route: Route.Detail): DetailReturnRequest =
-        DetailReturnRequest(
+    private fun buildDetailReturnRequest(
+        route: Route.Detail,
+        snapshot: LibrarySnapshot,
+        sortMode: SortMode,
+    ): DetailReturnRequest {
+        val sourceIds = previewItemsForRoute(snapshot, route.backRoute, sortMode)
+            .mapTo(hashSetOf()) { it.id }
+        val targetIds = previewItemsForRoute(snapshot, route.liveBackRoute, sortMode)
+            .mapTo(hashSetOf()) { it.id }
+        val removedIds = sourceIds - targetIds
+        return DetailReturnRequest(
             selectedIds = route.selectedIds,
             returnRoute = route.backRoute,
             targetRoute = route.liveBackRoute,
             focusMediaId = route.items.getOrNull(route.currentIndex)?.id,
             liveAnchorMediaId = route.previewAnchors.liveAnchorMediaId,
+            animatedRemovalIds = removedIds
+                .intersect(route.previewRemovalAnimationMediaIds),
         )
+    }
 }

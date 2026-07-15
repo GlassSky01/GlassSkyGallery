@@ -239,7 +239,13 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                         onAddTags = viewModel::addTags,
                         onRemoveTags = viewModel::removeTags,
                         onImport = viewModel::importMedia,
-                        onDeleteItems = viewModel::deleteMedia,
+                        onDeleteItems = { items, successText, onCompleted ->
+                            viewModel.deleteMedia(
+                                items = items,
+                                successText = successText,
+                                onCompleted = onCompleted,
+                            )
+                        },
                         onRenameAlbum = viewModel::renameAlbum,
                         onCopyItems = viewModel::copyMedia,
                         onCompressItems = { items ->
@@ -343,7 +349,13 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                                 onAddTags = viewModel::addTags,
                                 onRemoveTags = viewModel::removeTags,
                                 onImport = viewModel::importMedia,
-                                onDeleteItems = viewModel::deleteMedia,
+                                onDeleteItems = { items, successText, onCompleted ->
+                                    viewModel.deleteMedia(
+                                        items = items,
+                                        successText = successText,
+                                        onCompleted = onCompleted,
+                                    )
+                                },
                                 onRenameAlbum = viewModel::renameAlbum,
                                 onCopyItems = viewModel::copyMedia,
                                 onCompressItems = {},
