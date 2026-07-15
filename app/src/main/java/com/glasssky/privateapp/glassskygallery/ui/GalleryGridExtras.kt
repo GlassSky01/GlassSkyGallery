@@ -25,7 +25,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -33,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun GridPositionScrollbar(
@@ -53,13 +55,25 @@ fun GridPositionScrollbar(
     bottomPadding: Dp = 56.dp,
 ) {
     if (itemCount <= 0 || (!listState.canScrollBackward && !listState.canScrollForward)) return
-    val scrollRequests = remember { Channel<Unit>(Channel.CONFLATED) }
-    val pendingDistance = remember { floatArrayOf(0f) }
+    val scrollRequests = remember { Channel<Float>(Channel.CONFLATED) }
     LaunchedEffect(listState, itemCount) {
-        for (request in scrollRequests) {
-            val distance = pendingDistance[0]
-            pendingDistance[0] = 0f
-            listState.scrollBy(distance)
+        for (requestedProgress in scrollRequests) {
+            withFrameNanos { }
+            var targetProgress = requestedProgress
+            while (true) {
+                targetProgress = scrollRequests.tryReceive().getOrNull() ?: break
+            }
+            val targetIndex = ((itemCount - 1) * targetProgress)
+                .roundToInt()
+                .coerceIn(0, itemCount - 1)
+            val visibleCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+            if (abs(targetIndex - listState.firstVisibleItemIndex) > visibleCount * 2) {
+                listState.scrollToItem(targetIndex)
+            } else {
+                val distance = (targetProgress - listScrollProgress(listState, itemCount)) *
+                    estimatedScrollableDistance(listState, itemCount)
+                listState.scrollBy(distance)
+            }
         }
     }
     SimplePositionScrollbar(
@@ -68,10 +82,7 @@ fun GridPositionScrollbar(
         active = listState.isScrollInProgress,
         modifier = modifier,
         bottomPadding = bottomPadding,
-        onProgressDelta = { progressDelta ->
-            pendingDistance[0] += progressDelta * estimatedScrollableDistance(listState, itemCount)
-            scrollRequests.trySend(Unit)
-        },
+        onProgressChange = { scrollRequests.trySend(it) },
     )
 }
 
@@ -83,13 +94,32 @@ fun GridPositionScrollbar(
     modifier: Modifier = Modifier,
     bottomPadding: Dp = 56.dp,
 ) {
-    val scrollRequests = remember { Channel<Unit>(Channel.CONFLATED) }
-    val pendingDistance = remember { floatArrayOf(0f) }
+    val scrollRequests = remember { Channel<Float>(Channel.CONFLATED) }
     LaunchedEffect(gridState, itemCount, columns) {
-        for (request in scrollRequests) {
-            val distance = pendingDistance[0]
-            pendingDistance[0] = 0f
-            gridState.scrollBy(distance)
+        for (requestedProgress in scrollRequests) {
+            withFrameNanos { }
+            var targetProgress = requestedProgress
+            while (true) {
+                targetProgress = scrollRequests.tryReceive().getOrNull() ?: break
+            }
+            val rowCount = ((itemCount + columns - 1) / columns).coerceAtLeast(1)
+            val targetRow = ((rowCount - 1) * targetProgress)
+                .roundToInt()
+                .coerceIn(0, rowCount - 1)
+            val targetIndex = (targetRow * columns).coerceAtMost(itemCount - 1)
+            val visibleRows = gridState.layoutInfo.visibleItemsInfo
+                .map { it.offset.y }
+                .distinct()
+                .size
+                .coerceAtLeast(1)
+            val currentRow = gridState.firstVisibleItemIndex / columns.coerceAtLeast(1)
+            if (abs(targetRow - currentRow) > visibleRows * 2) {
+                gridState.scrollToItem(targetIndex)
+            } else {
+                val distance = (targetProgress - gridScrollProgress(gridState, itemCount, columns)) *
+                    estimatedGridScrollableDistance(gridState, itemCount, columns)
+                gridState.scrollBy(distance)
+            }
         }
     }
     SimplePositionScrollbar(
@@ -98,10 +128,7 @@ fun GridPositionScrollbar(
         active = gridState.isScrollInProgress,
         modifier = modifier,
         bottomPadding = bottomPadding,
-        onProgressDelta = { progressDelta ->
-            pendingDistance[0] += progressDelta * estimatedGridScrollableDistance(gridState, itemCount, columns)
-            scrollRequests.trySend(Unit)
-        },
+        onProgressChange = { scrollRequests.trySend(it) },
     )
 }
 
@@ -111,13 +138,15 @@ fun ScrollPositionScrollbar(
     modifier: Modifier = Modifier,
     bottomPadding: Dp = 56.dp,
 ) {
-    val scrollRequests = remember { Channel<Unit>(Channel.CONFLATED) }
-    val pendingDistance = remember { floatArrayOf(0f) }
+    val scrollRequests = remember { Channel<Float>(Channel.CONFLATED) }
     LaunchedEffect(scrollState) {
-        for (request in scrollRequests) {
-            val distance = pendingDistance[0]
-            pendingDistance[0] = 0f
-            scrollState.scrollBy(distance)
+        for (requestedProgress in scrollRequests) {
+            withFrameNanos { }
+            var targetProgress = requestedProgress
+            while (true) {
+                targetProgress = scrollRequests.tryReceive().getOrNull() ?: break
+            }
+            scrollState.scrollTo((scrollState.maxValue * targetProgress).roundToInt())
         }
     }
     SimplePositionScrollbar(
@@ -128,10 +157,7 @@ fun ScrollPositionScrollbar(
         active = scrollState.isScrollInProgress,
         modifier = modifier,
         bottomPadding = bottomPadding,
-        onProgressDelta = { progressDelta ->
-            pendingDistance[0] += scrollState.maxValue * progressDelta
-            scrollRequests.trySend(Unit)
-        },
+        onProgressChange = { scrollRequests.trySend(it) },
     )
 }
 
@@ -142,24 +168,12 @@ private fun SimplePositionScrollbar(
     active: Boolean,
     modifier: Modifier,
     bottomPadding: Dp,
-    onProgressDelta: (Float) -> Unit,
+    onProgressChange: (Float) -> Unit,
 ) {
     if (!visible) return
     var dragging by remember { mutableStateOf(false) }
     var draggedKnobOffsetPx by remember { mutableFloatStateOf(0f) }
     val alpha = remember { Animatable(0f) }
-    val viewportSource = remember { Any() }
-    DisposableEffect(viewportSource) {
-        onDispose { ThumbnailLoadCoordinator.unregisterViewport(viewportSource) }
-    }
-    LaunchedEffect(active, dragging, viewportSource) {
-        if (active || dragging) {
-            ThumbnailLoadCoordinator.updateViewportMovement(viewportSource, true)
-        } else {
-            delay(150)
-            ThumbnailLoadCoordinator.updateViewportMovement(viewportSource, false)
-        }
-    }
     LaunchedEffect(active, dragging) {
         if (active || dragging) {
             alpha.snapTo(1f)
@@ -210,13 +224,10 @@ private fun SimplePositionScrollbar(
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         if (dragAmount.y != 0f && maxOffsetPx > 0f) {
-                                            val previousOffsetPx = dragKnobOffsetPx
                                             dragKnobOffsetPx = (dragKnobOffsetPx + dragAmount.y)
                                                 .coerceIn(0f, maxOffsetPx)
                                             draggedKnobOffsetPx = dragKnobOffsetPx
-                                            onProgressDelta(
-                                                (dragKnobOffsetPx - previousOffsetPx) / maxOffsetPx,
-                                            )
+                                            onProgressChange(dragKnobOffsetPx / maxOffsetPx)
                                         }
                                     },
                                 )

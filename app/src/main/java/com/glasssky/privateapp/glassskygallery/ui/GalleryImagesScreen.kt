@@ -223,6 +223,7 @@ fun EnhancedImagesScreen(
                             previewBounds[item.id] = bounds
                             onPreviewBoundsChanged(item.id, bounds)
                         },
+                        trackedMediaId = focusMediaId,
                     )
                 }
             }

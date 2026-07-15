@@ -52,11 +52,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -82,8 +83,6 @@ fun MediaThumbnail(
     contentScale: ContentScale = ContentScale.Crop,
 ) {
     val context = LocalContext.current
-    val view = LocalView.current
-    val loadHandle = remember(item.uri, item.kind) { ThumbnailLoadHandle() }
     val model = remember(item.uri, item.kind) {
         ImageRequest.Builder(context)
             .data(item.uri)
@@ -93,32 +92,12 @@ fun MediaThumbnail(
             .crossfade(false)
             .build()
     }
-    DisposableEffect(loadHandle) {
-        ThumbnailLoadCoordinator.register(loadHandle)
-        onDispose { ThumbnailLoadCoordinator.unregister(loadHandle) }
-    }
-    Box(
-        modifier = modifier.onGloballyPositioned { coordinates ->
-            ThumbnailLoadCoordinator.updateDistance(
-                handle = loadHandle,
-                bounds = coordinates.boundsInRoot(),
-                viewportWidth = view.width,
-                viewportHeight = view.height,
-            )
-        },
-    ) {
-        if (loadHandle.permitted) {
-            AsyncImage(
-                model = model,
-                contentDescription = contentDescription,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = contentScale,
-                onLoading = { ThumbnailLoadCoordinator.markLoading(loadHandle) },
-                onSuccess = { ThumbnailLoadCoordinator.markComplete(loadHandle) },
-                onError = { ThumbnailLoadCoordinator.markComplete(loadHandle) },
-            )
-        }
-    }
+    AsyncImage(
+        model = model,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        contentScale = contentScale,
+    )
 }
 
 @Composable
@@ -198,6 +177,7 @@ fun MediaRow(
     onExpand: (MediaItem, Rect) -> Unit,
     onToggleSelected: (MediaItem) -> Unit,
     onBoundsChanged: (MediaItem, Rect) -> Unit = { _, _ -> },
+    trackedMediaId: Long? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -222,6 +202,7 @@ fun MediaRow(
                         onExpand = { bounds -> onExpand(item, bounds) },
                         onToggleSelected = { onToggleSelected(item) },
                         onBoundsChanged = { bounds -> onBoundsChanged(item, bounds) },
+                        trackBounds = item.id == trackedMediaId,
                     )
                 }
             }
@@ -240,17 +221,29 @@ fun MediaGridCell(
     onExpand: (Rect) -> Unit,
     onToggleSelected: () -> Unit,
     onBoundsChanged: (Rect) -> Unit = {},
+    trackBounds: Boolean = false,
 ) {
-    var bounds by remember { mutableStateOf(Rect.Zero) }
+    val coordinates = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val positionModifier = if (trackBounds) {
+        Modifier.onGloballyPositioned {
+            coordinates[0] = it
+            onBoundsChanged(it.boundsInRoot())
+        }
+    } else {
+        Modifier.onPlaced { coordinates[0] = it }
+    }
+    val currentBounds = {
+        coordinates[0]
+            ?.takeIf { it.isAttached }
+            ?.boundsInRoot()
+            ?: Rect.Zero
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .onGloballyPositioned {
-                bounds = it.boundsInRoot()
-                onBoundsChanged(bounds)
-            }
-            .combinedClickable(onClick = { onClick(bounds) }, onLongClick = onLongClick),
+            .then(positionModifier)
+            .combinedClickable(onClick = { onClick(currentBounds()) }, onLongClick = onLongClick),
     ) {
         MediaThumbnail(
             item = item,
@@ -278,7 +271,7 @@ fun MediaGridCell(
                     .align(Alignment.TopStart)
                     .clip(RoundedCornerShape(bottomEnd = 8.dp))
                     .background(Color(0x66000000))
-                    .clickable { onExpand(bounds) }
+                    .clickable { onExpand(currentBounds()) }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             ) {
                 Icon(
