@@ -390,9 +390,8 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                         viewModel.importMedia(listOf(item), tagIds, showProgress = false)
                     },
                     onDeleteItem = { item, onCompleted ->
-                        viewModel.deleteMedia(
-                            items = listOf(item),
-                            showProgress = false,
+                        viewModel.enqueueDetailDelete(
+                            item = item,
                             onCompleted = onCompleted,
                         )
                     },
@@ -430,9 +429,8 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                         viewModel.importMedia(listOf(item), tagIds, showProgress = false)
                     },
                     onDeleteItem = { item, onCompleted ->
-                        viewModel.deleteMedia(
-                            items = listOf(item),
-                            showProgress = false,
+                        viewModel.enqueueDetailDelete(
+                            item = item,
                             onCompleted = onCompleted,
                         )
                     },

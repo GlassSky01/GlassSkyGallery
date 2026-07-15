@@ -7,6 +7,7 @@
 package com.glasssky.privateapp.glassskygallery.ui
 
 import android.content.Context
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -68,6 +70,7 @@ import androidx.media3.common.MediaItem as PlayerMediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.imageLoader
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import coil.size.Precision
@@ -78,6 +81,23 @@ import com.glasssky.privateapp.glassskygallery.data.model.MediaKind
 import kotlinx.coroutines.flow.collectLatest
 
 private const val DEFAULT_MEDIA_THUMBNAIL_CACHE_NAMESPACE = "media-thumbnail"
+internal const val IMAGES_GRID_THUMBNAIL_CACHE_NAMESPACE = "images-grid-thumbnail"
+
+internal object ImagesGridThumbnailCache {
+    val keys = mutableMapOf<Long, MemoryCache.Key>()
+    var viewportWidthPx: Int = 0
+    private val values = mutableMapOf<MemoryCache.Key, MemoryCache.Value>()
+
+    fun value(key: MemoryCache.Key): MemoryCache.Value? = values[key]
+
+    fun retain(key: MemoryCache.Key, value: MemoryCache.Value) {
+        values[key] = value
+    }
+
+    fun remove(key: MemoryCache.Key) {
+        values.remove(key)
+    }
+}
 
 @Composable
 fun MediaThumbnail(
@@ -90,6 +110,16 @@ fun MediaThumbnail(
     loadPriority: MediaThumbnailLoadPriority = MediaThumbnailLoadPriority.Visible,
 ) {
     val context = LocalContext.current
+    val imageLoader = context.imageLoader
+    val cacheKey = remember(item.id, item.dateModified, targetSizePx, cacheNamespace) {
+        mediaThumbnailMemoryCacheKey(item, targetSizePx, cacheNamespace)
+    }
+    val retainAcrossImagesTab = cacheNamespace == IMAGES_GRID_THUMBNAIL_CACHE_NAMESPACE
+    var retainedBitmap by remember(cacheKey, retainAcrossImagesTab) {
+        mutableStateOf(
+            if (retainAcrossImagesTab) ImagesGridThumbnailCache.value(cacheKey)?.bitmap else null,
+        )
+    }
     val model = remember(
         item.id,
         item.uri,
@@ -107,12 +137,30 @@ fun MediaThumbnail(
             loadPriority = loadPriority,
         )
     }
-    AsyncImage(
-        model = model,
-        contentDescription = contentDescription,
-        modifier = modifier,
-        contentScale = contentScale,
-    )
+    val bitmap = retainedBitmap
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = contentDescription,
+            modifier = modifier,
+            contentScale = contentScale,
+        )
+    } else {
+        AsyncImage(
+            model = model,
+            contentDescription = contentDescription,
+            modifier = modifier,
+            contentScale = contentScale,
+            onSuccess = {
+                if (retainAcrossImagesTab) {
+                    imageLoader.memoryCache?.get(cacheKey)?.let { cachedValue ->
+                        ImagesGridThumbnailCache.retain(cacheKey, cachedValue)
+                        retainedBitmap = cachedValue.bitmap
+                    }
+                }
+            },
+        )
+    }
 }
 
 internal fun mediaThumbnailMemoryCacheKey(

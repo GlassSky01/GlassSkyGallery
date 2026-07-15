@@ -15,7 +15,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -44,8 +43,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlin.math.roundToInt
-
-private const val IMAGES_GRID_THUMBNAIL_CACHE_NAMESPACE = "images-grid-thumbnail"
 
 @Composable
 fun EnhancedImagesScreen(
@@ -120,7 +117,9 @@ fun EnhancedImagesScreen(
             (entry as? ImagesListEntry.Row)?.items?.filterNotNull().orEmpty()
         }
     }
-    var listViewportWidthPx by remember { mutableStateOf(0) }
+    var listViewportWidthPx by remember {
+        mutableStateOf(ImagesGridThumbnailCache.viewportWidthPx)
+    }
     val thumbnailSizePx = remember(listViewportWidthPx, snapshot.imageGridColumns, gapPx) {
         if (listViewportWidthPx <= 0) {
             GALLERY_THUMBNAIL_MAX_SIZE_PX
@@ -171,6 +170,7 @@ fun EnhancedImagesScreen(
         modifier = modifier.onGloballyPositioned { coordinates ->
             val measuredWidth = coordinates.size.width
             if (listViewportWidthPx != measuredWidth) {
+                ImagesGridThumbnailCache.viewportWidthPx = measuredWidth
                 listViewportWidthPx = measuredWidth
             }
         },
@@ -349,13 +349,7 @@ private fun ImagesListThumbnailPrefetch(
 ) {
     val context = LocalContext.current
     val imageLoader = context.imageLoader
-    val retainedCacheKeys = remember { mutableMapOf<Long, coil.memory.MemoryCache.Key>() }
-    DisposableEffect(imageLoader) {
-        onDispose {
-            retainedCacheKeys.values.forEach { imageLoader.memoryCache?.remove(it) }
-            retainedCacheKeys.clear()
-        }
-    }
+    val retainedCacheKeys = ImagesGridThumbnailCache.keys
 
     LaunchedEffect(items, listEntries, rowStartIndexLookup, listState, columns, targetSizePx) {
         if (items.isEmpty() || columns <= 0) return@LaunchedEffect
@@ -457,11 +451,15 @@ private fun ImagesListThumbnailPrefetch(
                         )
                     }
                 (retainedCacheKeys.keys - newRetainedCacheKeys.keys).forEach { mediaId ->
-                    retainedCacheKeys.remove(mediaId)?.let { imageLoader.memoryCache?.remove(it) }
+                    retainedCacheKeys.remove(mediaId)?.let { cacheKey ->
+                        ImagesGridThumbnailCache.remove(cacheKey)
+                        imageLoader.memoryCache?.remove(cacheKey)
+                    }
                 }
                 newRetainedCacheKeys.forEach { (mediaId, cacheKey) ->
                     val previousKey = retainedCacheKeys.put(mediaId, cacheKey)
                     if (previousKey != null && previousKey != cacheKey) {
+                        ImagesGridThumbnailCache.remove(previousKey)
                         imageLoader.memoryCache?.remove(previousKey)
                     }
                 }
@@ -490,6 +488,9 @@ private fun ImagesListThumbnailPrefetch(
                                         loadPriority = candidate.priority,
                                     ),
                                 )
+                                imageLoader.memoryCache?.get(cacheKey)?.let { cachedValue ->
+                                    ImagesGridThumbnailCache.retain(cacheKey, cachedValue)
+                                }
                             }
                         } finally {
                             if (activePrefetches[item.id]?.job === prefetchJob) {

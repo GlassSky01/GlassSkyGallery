@@ -16,9 +16,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.ArrayDeque
 
 enum class BottomTab {
     Images,
@@ -120,6 +122,12 @@ data class DetailInfoState(
     val values: Map<String, String> = emptyMap(),
 )
 
+private data class DetailDeleteTask(
+    val item: MediaItem,
+    val successText: String,
+    val onCompleted: (Boolean) -> Unit,
+)
+
 class GalleryViewModel(
     private val repository: LibraryRepository,
 ) : ViewModel() {
@@ -130,6 +138,9 @@ class GalleryViewModel(
     private var pendingDeleteShowProgress = true
     private var pendingDeleteCompletion: (Boolean) -> Unit = {}
     private var pendingDeleteItems: List<MediaItem> = emptyList()
+    private val detailDeleteQueue = ArrayDeque<DetailDeleteTask>()
+    private var detailDeleteQueueJob: Job? = null
+    private var pendingDetailDeleteAuthorization: CompletableDeferred<Boolean>? = null
     private var pendingBusyAction: (() -> Unit)? = null
     private var pendingSnapshot: LibrarySnapshot? = null
     private val _uiState = MutableStateFlow(GalleryUiState())
@@ -595,11 +606,36 @@ class GalleryViewModel(
         }
     }
 
+    fun enqueueDetailDelete(
+        item: MediaItem,
+        successText: String = "已删除",
+        onCompleted: (Boolean) -> Unit = {},
+    ) {
+        detailDeleteQueue.addLast(
+            DetailDeleteTask(
+                item = item,
+                successText = successText,
+                onCompleted = onCompleted,
+            ),
+        )
+        if (detailDeleteQueueJob?.isActive == true) return
+        detailDeleteQueueJob = viewModelScope.launch {
+            while (detailDeleteQueue.isNotEmpty()) {
+                processDetailDelete(detailDeleteQueue.removeFirst())
+            }
+            detailDeleteQueueJob = null
+        }
+    }
+
     fun consumeDeleteAuthorizationRequest() {
         _uiState.update { it.copy(deleteAuthorizationRequest = null) }
     }
 
     fun completeDeleteAuthorization(granted: Boolean) {
+        pendingDetailDeleteAuthorization?.let { authorization ->
+            if (!authorization.isCompleted) authorization.complete(granted)
+            return
+        }
         val onCompleted = pendingDeleteCompletion
         val showProgress = pendingDeleteShowProgress
         val successText = pendingDeleteSuccessText
@@ -626,6 +662,59 @@ class GalleryViewModel(
             },
         ) { onProgress ->
             repository.refreshAfterAuthorizedDelete(items, onProgress)
+        }
+    }
+
+    private suspend fun processDetailDelete(task: DetailDeleteTask) {
+        val item = task.item
+        val deletedIds = setOf(item.id)
+        var completionDelivered = false
+        try {
+            val deleteRequest = repository.createDeleteRequest(listOf(item))
+            if (deleteRequest != null) {
+                val authorization = CompletableDeferred<Boolean>()
+                pendingDetailDeleteAuthorization = authorization
+                _uiState.update {
+                    it.copy(
+                        deleteAuthorizationRequest = DeleteAuthorizationRequest(
+                            id = ++deleteAuthorizationId,
+                            pendingIntent = deleteRequest,
+                        ),
+                    )
+                }
+                val granted = authorization.await()
+                pendingDetailDeleteAuthorization = null
+                if (!granted) {
+                    task.onCompleted(false)
+                    return
+                }
+                optimisticallyRemoveMedia(deletedIds)
+                task.onCompleted(true)
+                completionDelivered = true
+                repository.refreshAfterAuthorizedDelete(listOf(item))
+            } else {
+                optimisticallyRemoveMedia(deletedIds)
+                task.onCompleted(true)
+                completionDelivered = true
+                repository.deleteMedia(listOf(item))
+            }
+            _uiState.update { it.copy(message = task.successText) }
+        } catch (error: CancellationException) {
+            pendingDetailDeleteAuthorization = null
+            if (!completionDelivered) task.onCompleted(false)
+            throw error
+        } catch (error: Throwable) {
+            pendingDetailDeleteAuthorization = null
+            if (!completionDelivered) task.onCompleted(false)
+            _uiState.update { it.copy(message = error.message ?: "删除失败") }
+            repository.refresh()
+        }
+    }
+
+    private fun optimisticallyRemoveMedia(mediaIds: Set<Long>) {
+        pendingSnapshot = pendingSnapshot?.withoutMediaIds(mediaIds)
+        _uiState.update { state ->
+            state.copy(snapshot = state.snapshot.withoutMediaIds(mediaIds))
         }
     }
 
