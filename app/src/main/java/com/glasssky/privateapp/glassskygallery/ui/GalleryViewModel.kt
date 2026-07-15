@@ -78,6 +78,7 @@ sealed interface Route {
 
 data class DetailReturnRequest(
     val selectedIds: Set<Long>?,
+    val returnRoute: Route,
     val targetRoute: Route,
     val focusMediaId: Long?,
     val liveAnchorMediaId: Long?,
@@ -150,7 +151,9 @@ class GalleryViewModel(
     }
 
     fun switchTab(tab: BottomTab) {
-        _uiState.update { it.copy(route = Route.Home(tab)) }
+        _uiState.update {
+            it.copy(route = Route.Home(tab), detailReturnRequest = null)
+        }
     }
 
     fun setCategorySearchExpanded(expanded: Boolean) {
@@ -166,6 +169,7 @@ class GalleryViewModel(
                     editable = false,
                     backTab = BottomTab.Albums,
                 ),
+                detailReturnRequest = null,
             )
         }
     }
@@ -179,6 +183,7 @@ class GalleryViewModel(
                     editable = true,
                     backTab = BottomTab.Categories,
                 ),
+                detailReturnRequest = null,
             )
         }
     }
@@ -196,6 +201,7 @@ class GalleryViewModel(
                     editable = true,
                     backTab = BottomTab.Categories,
                 ),
+                detailReturnRequest = null,
             )
         }
     }
@@ -349,7 +355,11 @@ class GalleryViewModel(
     fun consumeDetailReturnRequest() {
         _uiState.update { state ->
             val request = state.detailReturnRequest ?: return@update state
-            state.copy(route = request.targetRoute, detailReturnRequest = null)
+            if (state.route != request.returnRoute) {
+                state.copy(detailReturnRequest = null)
+            } else {
+                state.copy(route = request.targetRoute, detailReturnRequest = null)
+            }
         }
     }
 
@@ -874,6 +884,7 @@ class GalleryViewModel(
     private fun buildDetailReturnRequest(route: Route.Detail): DetailReturnRequest =
         DetailReturnRequest(
             selectedIds = route.selectedIds,
+            returnRoute = route.backRoute,
             targetRoute = route.liveBackRoute,
             focusMediaId = route.items.getOrNull(route.currentIndex)?.id,
             liveAnchorMediaId = route.previewAnchors.liveAnchorMediaId,

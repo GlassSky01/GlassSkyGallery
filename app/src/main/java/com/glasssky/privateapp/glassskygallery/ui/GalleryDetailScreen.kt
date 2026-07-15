@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -157,6 +158,7 @@ fun MediaDetailScreen(
     val deleteSlideProgress = remember { Animatable(0f) }
     var pagerScrollEnabled by remember { mutableStateOf(true) }
     val transitionProgress = remember { Animatable(0f) }
+    val readyDetailImageIds = remember { mutableStateMapOf<Long, Boolean>() }
     var mediaBounds by remember { mutableStateOf<Rect?>(null) }
     var exiting by remember { mutableStateOf(false) }
     val targetPreviewBounds = previewBounds[currentItem.id]
@@ -233,6 +235,9 @@ fun MediaDetailScreen(
         val detailWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
         val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val transitionFinished = transitionProgress.value >= 0.999f && !exiting
+        val currentMediaReady = currentItem.kind == MediaKind.Video ||
+            readyDetailImageIds[currentItem.id] == true
+        val detailMediaVisible = transitionFinished && currentMediaReady
         val chromeVisible = showChrome && !exiting
         Box(
             modifier = Modifier
@@ -240,7 +245,7 @@ fun MediaDetailScreen(
                 .clipToBounds()
                 .onGloballyPositioned { mediaBounds = it.boundsInRoot() }
                 .graphicsLayer {
-                    alpha = if (transitionFinished) 1f else 0f
+                    alpha = if (detailMediaVisible) 1f else 0f
                 },
         ) {
             HorizontalPager(
@@ -284,6 +289,7 @@ fun MediaDetailScreen(
                         ZoomableDetailImage(
                             item = item,
                             resetKey = settledPage,
+                            onImageReady = { readyDetailImageIds[item.id] = true },
                             onClick = { showChrome = !showChrome },
                             onPagerScrollEnabledChange = { enabled ->
                                 if (page == currentPage) pagerScrollEnabled = enabled
@@ -375,10 +381,10 @@ fun MediaDetailScreen(
             }
         }
         val destinationBounds = mediaBounds?.let { fittedImageBounds(it, currentItem) }
-        if (!transitionFinished && targetPreviewBounds != null && destinationBounds != null) {
+        if (!detailMediaVisible && destinationBounds != null) {
             SharedTransitionImage(
                 item = currentItem,
-                sourceBounds = targetPreviewBounds,
+                sourceBounds = targetPreviewBounds ?: destinationBounds,
                 destinationBounds = destinationBounds,
                 progress = transitionProgress.value,
             )
@@ -573,6 +579,7 @@ private fun interpolateRect(start: Rect, end: Rect, progress: Float): Rect = Rec
 private fun ZoomableDetailImage(
     item: MediaItem,
     resetKey: Int,
+    onImageReady: () -> Unit,
     onClick: () -> Unit,
     onPagerScrollEnabledChange: (Boolean) -> Unit,
 ) {
@@ -622,6 +629,7 @@ private fun ZoomableDetailImage(
             },
             contentDescription = item.displayName,
             contentScale = ContentScale.Fit,
+            onSuccess = { onImageReady() },
             modifier = Modifier
                 .width(fittedWidth)
                 .height(fittedHeight)
