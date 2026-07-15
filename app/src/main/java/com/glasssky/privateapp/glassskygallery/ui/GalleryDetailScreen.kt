@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -159,6 +160,8 @@ fun MediaDetailScreen(
     var pagerScrollEnabled by remember { mutableStateOf(true) }
     val transitionProgress = remember { Animatable(0f) }
     val readyDetailImageIds = remember { mutableStateMapOf<Long, Boolean>() }
+    val detailImageScales = remember { mutableStateMapOf<Long, Float>() }
+    val detailImageOffsets = remember { mutableStateMapOf<Long, Offset>() }
     var mediaBounds by remember { mutableStateOf<Rect?>(null) }
     var exiting by remember { mutableStateOf(false) }
     val targetPreviewBounds = previewBounds[currentItem.id]
@@ -238,6 +241,8 @@ fun MediaDetailScreen(
         val currentMediaReady = currentItem.kind == MediaKind.Video ||
             readyDetailImageIds[currentItem.id] == true
         val detailMediaVisible = transitionFinished && currentMediaReady
+        val currentImageScale = detailImageScales[currentItem.id] ?: 1f
+        val currentImageOffset = detailImageOffsets[currentItem.id] ?: Offset.Zero
         val chromeVisible = showChrome && !exiting
         Box(
             modifier = Modifier
@@ -288,8 +293,12 @@ fun MediaDetailScreen(
                     } else {
                         ZoomableDetailImage(
                             item = item,
-                            resetKey = settledPage,
+                            active = page == settledPage,
                             onImageReady = { readyDetailImageIds[item.id] = true },
+                            onTransformChanged = { scale, offset ->
+                                detailImageScales[item.id] = scale
+                                detailImageOffsets[item.id] = offset
+                            },
                             onClick = { showChrome = !showChrome },
                             onPagerScrollEnabledChange = { enabled ->
                                 if (page == currentPage) pagerScrollEnabled = enabled
@@ -387,6 +396,8 @@ fun MediaDetailScreen(
                 sourceBounds = targetPreviewBounds ?: destinationBounds,
                 destinationBounds = destinationBounds,
                 progress = transitionProgress.value,
+                imageScale = currentImageScale,
+                imageOffset = currentImageOffset,
             )
         }
         if (!transitionFinished) {
@@ -518,8 +529,16 @@ private fun SharedTransitionImage(
     sourceBounds: Rect,
     destinationBounds: Rect,
     progress: Float,
+    imageScale: Float,
+    imageOffset: Offset,
 ) {
-    val animatedBounds = interpolateRect(sourceBounds, destinationBounds, progress.coerceIn(0f, 1f))
+    val clampedProgress = progress.coerceIn(0f, 1f)
+    val animatedBounds = interpolateRect(sourceBounds, destinationBounds, clampedProgress)
+    val animatedScale = 1f + (imageScale - 1f) * clampedProgress
+    val animatedOffset = Offset(
+        x = imageOffset.x * clampedProgress,
+        y = imageOffset.y * clampedProgress,
+    )
     Box(
         modifier = Modifier
             .offset {
@@ -530,6 +549,12 @@ private fun SharedTransitionImage(
                 val height = animatedBounds.height.toInt().coerceAtLeast(1)
                 val placeable = measurable.measure(Constraints.fixed(width, height))
                 layout(width, height) { placeable.place(0, 0) }
+            }
+            .graphicsLayer {
+                scaleX = animatedScale
+                scaleY = animatedScale
+                translationX = animatedOffset.x
+                translationY = animatedOffset.y
             }
             .clipToBounds(),
     ) {
@@ -578,8 +603,9 @@ private fun interpolateRect(start: Rect, end: Rect, progress: Float): Rect = Rec
 @Composable
 private fun ZoomableDetailImage(
     item: MediaItem,
-    resetKey: Int,
+    active: Boolean,
     onImageReady: () -> Unit,
+    onTransformChanged: (Float, Offset) -> Unit,
     onClick: () -> Unit,
     onPagerScrollEnabledChange: (Boolean) -> Unit,
 ) {
@@ -588,10 +614,13 @@ private fun ZoomableDetailImage(
     val clickInteractionSource = remember(item.id) { MutableInteractionSource() }
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
-    LaunchedEffect(resetKey) {
-        scale = 1f
-        offset = Offset.Zero
-        onPagerScrollEnabledChange(true)
+    SideEffect { onTransformChanged(scale, offset) }
+    LaunchedEffect(active) {
+        if (!active) {
+            scale = 1f
+            offset = Offset.Zero
+            onPagerScrollEnabledChange(true)
+        }
     }
     BoxWithConstraints(
         modifier = Modifier
