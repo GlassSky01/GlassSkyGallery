@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -150,11 +151,25 @@ fun AlbumScreen(
         }
     }
 
+    val animatedOverlayMediaIds = remember(
+        frozenSourceOverlays,
+        removalOverlays,
+        returnRemovalOverlays,
+        movementOverlays,
+    ) {
+        buildSet {
+            frozenSourceOverlays.forEach { add(it.item.id) }
+            removalOverlays.forEach { add(it.item.id) }
+            returnRemovalOverlays.forEach { add(it.item.id) }
+            movementOverlays.forEach { add(it.item.id) }
+        }
+    }
     AlbumGridThumbnailPrefetch(
         items = gridItems,
         gridState = gridState,
         columns = snapshot.imageGridColumns,
         targetSizePx = gridThumbnailSizePx,
+        protectedCacheIds = animatedOverlayMediaIds,
     )
 
     LaunchedEffect(detailPreviewFocusId, gridItems.map { it.id }) {
@@ -616,6 +631,8 @@ fun AlbumScreen(
                         overlay = overlay,
                         containerBounds = gridBounds,
                         animate = false,
+                        thumbnailSizePx = gridThumbnailSizePx,
+                        thumbnailCacheNamespace = ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE,
                     )
                 }
 
@@ -623,6 +640,8 @@ fun AlbumScreen(
                     RemovedMediaOverlay(
                         overlay = overlay,
                         containerBounds = gridBounds,
+                        thumbnailSizePx = gridThumbnailSizePx,
+                        thumbnailCacheNamespace = ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE,
                     )
                 }
 
@@ -630,6 +649,8 @@ fun AlbumScreen(
                     RemovedMediaOverlay(
                         overlay = overlay,
                         containerBounds = gridBounds,
+                        thumbnailSizePx = gridThumbnailSizePx,
+                        thumbnailCacheNamespace = ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE,
                     )
                 }
 
@@ -638,6 +659,8 @@ fun AlbumScreen(
                         overlay = overlay,
                         containerBounds = gridBounds,
                         animate = movementTransitionActive,
+                        thumbnailSizePx = gridThumbnailSizePx,
+                        thumbnailCacheNamespace = ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE,
                     )
                 }
 
@@ -839,6 +862,8 @@ private data class RemovedMediaOverlay(
 private fun RemovedMediaOverlay(
     overlay: RemovedMediaOverlay,
     containerBounds: Rect,
+    thumbnailSizePx: Int,
+    thumbnailCacheNamespace: String,
 ) {
     if (containerBounds == Rect.Zero) return
     val density = LocalDensity.current
@@ -857,6 +882,9 @@ private fun RemovedMediaOverlay(
     MediaThumbnail(
         item = overlay.item,
         contentDescription = null,
+        targetSizePx = thumbnailSizePx,
+        cacheNamespace = thumbnailCacheNamespace,
+        loadPriority = MediaThumbnailLoadPriority.Visible,
         modifier = Modifier
             .offset {
                 IntOffset(
@@ -887,6 +915,8 @@ private fun MovingMediaOverlay(
     overlay: MovingMediaOverlay,
     containerBounds: Rect,
     animate: Boolean,
+    thumbnailSizePx: Int,
+    thumbnailCacheNamespace: String,
 ) {
     if (containerBounds == Rect.Zero) return
     val density = LocalDensity.current
@@ -908,6 +938,9 @@ private fun MovingMediaOverlay(
     MediaThumbnail(
         item = overlay.item,
         contentDescription = null,
+        targetSizePx = thumbnailSizePx,
+        cacheNamespace = thumbnailCacheNamespace,
+        loadPriority = MediaThumbnailLoadPriority.Visible,
         modifier = Modifier
             .offset {
                 IntOffset(
@@ -1082,15 +1115,22 @@ private fun AlbumGridThumbnailPrefetch(
     gridState: LazyGridState,
     columns: Int,
     targetSizePx: Int,
+    protectedCacheIds: Set<Long>,
 ) {
     val context = LocalContext.current
     val imageLoader = context.imageLoader
+    val retainedCacheKeys = remember { mutableMapOf<Long, coil.memory.MemoryCache.Key>() }
+    DisposableEffect(imageLoader) {
+        onDispose {
+            retainedCacheKeys.values.forEach { imageLoader.memoryCache?.remove(it) }
+            retainedCacheKeys.clear()
+        }
+    }
 
-    LaunchedEffect(items, gridState, columns, targetSizePx) {
+    LaunchedEffect(items, gridState, columns, targetSizePx, protectedCacheIds) {
         if (items.isEmpty() || columns <= 0) return@LaunchedEffect
         val prefetchSemaphore = Semaphore(GALLERY_THUMBNAIL_PREFETCH_CONCURRENCY)
         val activePrefetches = mutableMapOf<Long, ActiveGridThumbnailPrefetch>()
-        var retainedItems = emptyMap<Long, MediaItem>()
         var previousFirstIndex: Int? = null
         var movingForward = true
 
@@ -1170,19 +1210,25 @@ private fun AlbumGridThumbnailPrefetch(
                 val retentionCount = visibleCount * GALLERY_THUMBNAIL_CACHE_RETENTION_SCREENS
                 val retentionStart = maxOf(0, viewport.firstIndex - retentionCount)
                 val retentionEnd = minOf(items.lastIndex, viewport.lastIndex + retentionCount)
-                val newRetainedItems = items.subList(retentionStart, retentionEnd + 1).associateBy { it.id }
-                (retainedItems.keys - newRetainedItems.keys).forEach { mediaId ->
-                    retainedItems[mediaId]?.let { item ->
-                        imageLoader.memoryCache?.remove(
-                            mediaThumbnailMemoryCacheKey(
-                                item = item,
-                                targetSizePx = targetSizePx,
-                                cacheNamespace = ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE,
-                            ),
+                val newRetainedCacheKeys = items.subList(retentionStart, retentionEnd + 1)
+                    .associate { item ->
+                        item.id to mediaThumbnailMemoryCacheKey(
+                            item = item,
+                            targetSizePx = targetSizePx,
+                            cacheNamespace = ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE,
                         )
                     }
+                (retainedCacheKeys.keys - newRetainedCacheKeys.keys).forEach { mediaId ->
+                    if (mediaId !in protectedCacheIds) {
+                        retainedCacheKeys.remove(mediaId)?.let { imageLoader.memoryCache?.remove(it) }
+                    }
                 }
-                retainedItems = newRetainedItems
+                newRetainedCacheKeys.forEach { (mediaId, cacheKey) ->
+                    val previousKey = retainedCacheKeys.put(mediaId, cacheKey)
+                    if (previousKey != null && previousKey != cacheKey) {
+                        imageLoader.memoryCache?.remove(previousKey)
+                    }
+                }
 
                 candidates.forEach { candidate ->
                     val item = candidate.item
@@ -1224,15 +1270,6 @@ private fun AlbumGridThumbnailPrefetch(
             }
         } finally {
             activePrefetches.values.forEach { it.job.cancel() }
-            retainedItems.values.forEach { item ->
-                imageLoader.memoryCache?.remove(
-                    mediaThumbnailMemoryCacheKey(
-                        item = item,
-                        targetSizePx = targetSizePx,
-                        cacheNamespace = ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE,
-                    ),
-                )
-            }
         }
     }
 }

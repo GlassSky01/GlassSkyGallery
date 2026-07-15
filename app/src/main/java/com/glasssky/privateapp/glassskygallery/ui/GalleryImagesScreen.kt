@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -348,12 +349,18 @@ private fun ImagesListThumbnailPrefetch(
 ) {
     val context = LocalContext.current
     val imageLoader = context.imageLoader
+    val retainedCacheKeys = remember { mutableMapOf<Long, coil.memory.MemoryCache.Key>() }
+    DisposableEffect(imageLoader) {
+        onDispose {
+            retainedCacheKeys.values.forEach { imageLoader.memoryCache?.remove(it) }
+            retainedCacheKeys.clear()
+        }
+    }
 
     LaunchedEffect(items, listEntries, rowStartIndexLookup, listState, columns, targetSizePx) {
         if (items.isEmpty() || columns <= 0) return@LaunchedEffect
         val prefetchSemaphore = Semaphore(GALLERY_THUMBNAIL_PREFETCH_CONCURRENCY)
         val activePrefetches = mutableMapOf<Long, ActiveImagesThumbnailPrefetch>()
-        var retainedItems = emptyMap<Long, MediaItem>()
         var previousFirstIndex: Int? = null
         var movingForward = true
 
@@ -441,19 +448,23 @@ private fun ImagesListThumbnailPrefetch(
                 val retentionCount = visibleCount * GALLERY_THUMBNAIL_CACHE_RETENTION_SCREENS
                 val retentionStart = maxOf(0, viewport.firstIndex - retentionCount)
                 val retentionEnd = minOf(items.lastIndex, viewport.lastIndex + retentionCount)
-                val newRetainedItems = items.subList(retentionStart, retentionEnd + 1).associateBy { it.id }
-                (retainedItems.keys - newRetainedItems.keys).forEach { mediaId ->
-                    retainedItems[mediaId]?.let { item ->
-                        imageLoader.memoryCache?.remove(
-                            mediaThumbnailMemoryCacheKey(
-                                item = item,
-                                targetSizePx = targetSizePx,
-                                cacheNamespace = IMAGES_GRID_THUMBNAIL_CACHE_NAMESPACE,
-                            ),
+                val newRetainedCacheKeys = items.subList(retentionStart, retentionEnd + 1)
+                    .associate { item ->
+                        item.id to mediaThumbnailMemoryCacheKey(
+                            item = item,
+                            targetSizePx = targetSizePx,
+                            cacheNamespace = IMAGES_GRID_THUMBNAIL_CACHE_NAMESPACE,
                         )
                     }
+                (retainedCacheKeys.keys - newRetainedCacheKeys.keys).forEach { mediaId ->
+                    retainedCacheKeys.remove(mediaId)?.let { imageLoader.memoryCache?.remove(it) }
                 }
-                retainedItems = newRetainedItems
+                newRetainedCacheKeys.forEach { (mediaId, cacheKey) ->
+                    val previousKey = retainedCacheKeys.put(mediaId, cacheKey)
+                    if (previousKey != null && previousKey != cacheKey) {
+                        imageLoader.memoryCache?.remove(previousKey)
+                    }
+                }
 
                 candidates.forEach { candidate ->
                     val item = candidate.item
@@ -495,15 +506,6 @@ private fun ImagesListThumbnailPrefetch(
             }
         } finally {
             activePrefetches.values.forEach { it.job.cancel() }
-            retainedItems.values.forEach { item ->
-                imageLoader.memoryCache?.remove(
-                    mediaThumbnailMemoryCacheKey(
-                        item = item,
-                        targetSizePx = targetSizePx,
-                        cacheNamespace = IMAGES_GRID_THUMBNAIL_CACHE_NAMESPACE,
-                    ),
-                )
-            }
         }
     }
 }
