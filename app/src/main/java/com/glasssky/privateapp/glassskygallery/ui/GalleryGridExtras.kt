@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -52,9 +53,12 @@ fun GridPositionScrollbar(
     bottomPadding: Dp = 56.dp,
 ) {
     if (itemCount <= 0 || (!listState.canScrollBackward && !listState.canScrollForward)) return
-    val scrollRequests = remember { Channel<Float>(Channel.UNLIMITED) }
+    val scrollRequests = remember { Channel<Unit>(Channel.CONFLATED) }
+    val pendingDistance = remember { floatArrayOf(0f) }
     LaunchedEffect(listState, itemCount) {
-        for (distance in scrollRequests) {
+        for (request in scrollRequests) {
+            val distance = pendingDistance[0]
+            pendingDistance[0] = 0f
             listState.scrollBy(distance)
         }
     }
@@ -65,7 +69,8 @@ fun GridPositionScrollbar(
         modifier = modifier,
         bottomPadding = bottomPadding,
         onProgressDelta = { progressDelta ->
-            scrollRequests.trySend(progressDelta * estimatedScrollableDistance(listState, itemCount))
+            pendingDistance[0] += progressDelta * estimatedScrollableDistance(listState, itemCount)
+            scrollRequests.trySend(Unit)
         },
     )
 }
@@ -78,9 +83,14 @@ fun GridPositionScrollbar(
     modifier: Modifier = Modifier,
     bottomPadding: Dp = 56.dp,
 ) {
-    val scrollRequests = remember { Channel<Float>(Channel.UNLIMITED) }
+    val scrollRequests = remember { Channel<Unit>(Channel.CONFLATED) }
+    val pendingDistance = remember { floatArrayOf(0f) }
     LaunchedEffect(gridState, itemCount, columns) {
-        for (distance in scrollRequests) gridState.scrollBy(distance)
+        for (request in scrollRequests) {
+            val distance = pendingDistance[0]
+            pendingDistance[0] = 0f
+            gridState.scrollBy(distance)
+        }
     }
     SimplePositionScrollbar(
         progress = gridScrollProgress(gridState, itemCount, columns),
@@ -89,7 +99,8 @@ fun GridPositionScrollbar(
         modifier = modifier,
         bottomPadding = bottomPadding,
         onProgressDelta = { progressDelta ->
-            scrollRequests.trySend(progressDelta * estimatedGridScrollableDistance(gridState, itemCount, columns))
+            pendingDistance[0] += progressDelta * estimatedGridScrollableDistance(gridState, itemCount, columns)
+            scrollRequests.trySend(Unit)
         },
     )
 }
@@ -100,9 +111,14 @@ fun ScrollPositionScrollbar(
     modifier: Modifier = Modifier,
     bottomPadding: Dp = 56.dp,
 ) {
-    val scrollRequests = remember { Channel<Float>(Channel.UNLIMITED) }
+    val scrollRequests = remember { Channel<Unit>(Channel.CONFLATED) }
+    val pendingDistance = remember { floatArrayOf(0f) }
     LaunchedEffect(scrollState) {
-        for (distance in scrollRequests) scrollState.scrollBy(distance)
+        for (request in scrollRequests) {
+            val distance = pendingDistance[0]
+            pendingDistance[0] = 0f
+            scrollState.scrollBy(distance)
+        }
     }
     SimplePositionScrollbar(
         progress = if (scrollState.maxValue > 0) {
@@ -113,7 +129,8 @@ fun ScrollPositionScrollbar(
         modifier = modifier,
         bottomPadding = bottomPadding,
         onProgressDelta = { progressDelta ->
-            scrollRequests.trySend(scrollState.maxValue * progressDelta)
+            pendingDistance[0] += scrollState.maxValue * progressDelta
+            scrollRequests.trySend(Unit)
         },
     )
 }
@@ -131,6 +148,18 @@ private fun SimplePositionScrollbar(
     var dragging by remember { mutableStateOf(false) }
     var draggedKnobOffsetPx by remember { mutableFloatStateOf(0f) }
     val alpha = remember { Animatable(0f) }
+    val viewportSource = remember { Any() }
+    DisposableEffect(viewportSource) {
+        onDispose { ThumbnailLoadCoordinator.unregisterViewport(viewportSource) }
+    }
+    LaunchedEffect(active, dragging, viewportSource) {
+        if (active || dragging) {
+            ThumbnailLoadCoordinator.updateViewportMovement(viewportSource, true)
+        } else {
+            delay(150)
+            ThumbnailLoadCoordinator.updateViewportMovement(viewportSource, false)
+        }
+    }
     LaunchedEffect(active, dragging) {
         if (active || dragging) {
             alpha.snapTo(1f)

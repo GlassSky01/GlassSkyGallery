@@ -10,7 +10,7 @@ internal class ThumbnailLoadHandle {
 }
 
 internal object ThumbnailLoadCoordinator {
-    private const val MAX_CONCURRENT_LOADS = 8
+    private const val MAX_CONCURRENT_LOADS = 4
 
     private enum class LoadState {
         Waiting,
@@ -21,16 +21,17 @@ internal object ThumbnailLoadCoordinator {
     private data class Entry(
         val sequence: Long,
         var distanceSquared: Float = Float.MAX_VALUE,
+        var positioned: Boolean = false,
         var state: LoadState = LoadState.Waiting,
     )
 
     private val entries = LinkedHashMap<ThumbnailLoadHandle, Entry>()
+    private val movingSources = mutableSetOf<Any>()
     private var nextSequence = 0L
 
     fun register(handle: ThumbnailLoadHandle) {
         if (entries.containsKey(handle)) return
         entries[handle] = Entry(sequence = nextSequence++)
-        rebalance()
     }
 
     fun unregister(handle: ThumbnailLoadHandle) {
@@ -49,15 +50,15 @@ internal object ThumbnailLoadCoordinator {
         val verticalDistance = bounds.center.y - viewportHeight / 2f
         val distanceSquared =
             horizontalDistance * horizontalDistance + verticalDistance * verticalDistance
-        if (entry.distanceSquared == distanceSquared) return
+        if (entry.positioned && entry.distanceSquared == distanceSquared) return
         entry.distanceSquared = distanceSquared
+        entry.positioned = true
         rebalance()
     }
 
     fun markLoading(handle: ThumbnailLoadHandle) {
         val entry = entries[handle] ?: return
         entry.state = LoadState.Loading
-        rebalance()
     }
 
     fun markComplete(handle: ThumbnailLoadHandle) {
@@ -67,27 +68,50 @@ internal object ThumbnailLoadCoordinator {
         rebalance()
     }
 
+    fun updateViewportMovement(source: Any, moving: Boolean) {
+        if (moving) {
+            movingSources += source
+        } else {
+            movingSources -= source
+        }
+        rebalance()
+    }
+
+    fun unregisterViewport(source: Any) {
+        movingSources -= source
+        rebalance()
+    }
+
     private fun rebalance() {
-        val permittedHandles = entries
+        if (movingSources.isNotEmpty()) {
+            entries.forEach { (handle, entry) ->
+                if (entry.state != LoadState.Complete) {
+                    entry.state = LoadState.Waiting
+                    handle.permitted = false
+                }
+            }
+            return
+        }
+
+        val activeLoads = entries.count { (_, entry) -> entry.state == LoadState.Loading }
+        val availableSlots = (MAX_CONCURRENT_LOADS - activeLoads).coerceAtLeast(0)
+        val nextHandles = entries
             .asSequence()
-            .filter { (_, entry) -> entry.state != LoadState.Complete }
+            .filter { (_, entry) -> entry.state == LoadState.Waiting && entry.positioned }
             .sortedWith(compareBy({ it.value.distanceSquared }, { it.value.sequence }))
-            .take(MAX_CONCURRENT_LOADS)
+            .take(availableSlots)
             .map { it.key }
             .toSet()
 
         entries.forEach { (handle, entry) ->
             when {
                 entry.state == LoadState.Complete -> handle.permitted = true
-                handle in permittedHandles -> {
+                entry.state == LoadState.Loading -> handle.permitted = true
+                handle in nextHandles -> {
                     entry.state = LoadState.Loading
                     handle.permitted = true
                 }
-
-                else -> {
-                    entry.state = LoadState.Waiting
-                    handle.permitted = false
-                }
+                else -> handle.permitted = false
             }
         }
     }

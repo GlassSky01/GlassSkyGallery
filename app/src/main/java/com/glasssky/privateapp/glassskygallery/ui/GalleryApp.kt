@@ -104,8 +104,11 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                 onGrant = { permissionLauncher.launch(requiredMediaPermissions()) },
             )
         } else {
+            val detailRoute = uiState.route as? Route.Detail
+            val backgroundRoute = detailRoute?.backRoute ?: uiState.route
+            Box(modifier = Modifier.fillMaxSize()) {
             AnimatedContent(
-                targetState = uiState.route,
+                targetState = backgroundRoute,
                 transitionSpec = {
                     when {
                         initialState is Route.Home && targetState is Route.Album -> {
@@ -198,6 +201,8 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onReorderGroups = viewModel::reorderTagGroups,
                     onMoveAndReorderTag = viewModel::moveAndReorderTag,
                     categoriesScrollState = categoriesScrollState,
+                    selectionIdsOverride = detailRoute?.selectedIds,
+                    detailPreviewFocusId = detailRoute?.items?.getOrNull(detailRoute.currentIndex)?.id,
                 )
 
                 is Route.Album -> {
@@ -249,6 +254,8 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                         detailReturnRequest = uiState.detailReturnRequest,
                         onDetailReturnHandled = viewModel::consumeDetailReturnRequest,
                         onPreviewBoundsChanged = viewModel::updateDetailPreviewBounds,
+                        selectionIdsOverride = detailRoute?.selectedIds,
+                        detailPreviewFocusId = detailRoute?.items?.getOrNull(detailRoute.currentIndex)?.id,
                     )
                 }
 
@@ -391,6 +398,46 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                     onSelectionIdsChange = viewModel::updateDetailSelection,
                 )
                 }
+            }
+            detailRoute?.let { activeDetailRoute ->
+                MediaDetailScreen(
+                    modifier = Modifier.fillMaxSize(),
+                    items = activeDetailRoute.items,
+                    startIndex = activeDetailRoute.startIndex,
+                    editable = activeDetailRoute.editable,
+                    allowImport = activeDetailRoute.allowImport,
+                    selectionIds = activeDetailRoute.selectedIds,
+                    previewBounds = activeDetailRoute.previewBounds,
+                    snapshot = uiState.snapshot,
+                    detailInfo = detailInfo,
+                    onBack = viewModel::navigateBack,
+                    onSaveTags = { mediaIds, tagIds ->
+                        viewModel.saveTags(mediaIds, tagIds, showProgress = false)
+                    },
+                    onImport = { item, tagIds ->
+                        viewModel.importMedia(listOf(item), tagIds, showProgress = false)
+                    },
+                    onDeleteItem = { item, onCompleted ->
+                        viewModel.deleteMedia(
+                            items = listOf(item),
+                            showProgress = false,
+                            onCompleted = onCompleted,
+                        )
+                    },
+                    onDeleteCommitted = viewModel::commitDetailDeletion,
+                    onRenameItem = { item, newName ->
+                        viewModel.renameMedia(item, newName, showProgress = false)
+                    },
+                    onCopyItem = { item, albumName, mode ->
+                        viewModel.copyMedia(listOf(item), albumName, mode)
+                    },
+                    onLoadDetails = viewModel::loadDetails,
+                    onCreateTag = viewModel::createTag,
+                    onCreateTagGroup = viewModel::createTagGroup,
+                    onCurrentIndexChange = viewModel::updateDetailCurrentIndex,
+                    onSelectionIdsChange = viewModel::updateDetailSelection,
+                )
+            }
             }
             }
         }
