@@ -57,7 +57,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-private const val GALLERY_ITEM_REMOVAL_ANIMATION_DURATION_MS = 100
+//图集内图片减少动画
+private const val GALLERY_ITEM_REMOVAL_ANIMATION_DURATION_MS = 200
 
 @Composable
 fun AlbumScreen(

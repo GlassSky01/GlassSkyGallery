@@ -81,6 +81,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Size
@@ -137,6 +138,7 @@ fun MediaDetailScreen(
     }
 
     val initialIndex = startIndex.coerceIn(0, detailItems.lastIndex)
+    val initialItemId = remember { detailItems[initialIndex].id }
     val pagerState = rememberPagerState(initialPage = initialIndex) { detailItems.size }
     val detailScope = rememberCoroutineScope()
     val currentPage = pagerState.currentPage.coerceIn(0, detailItems.lastIndex)
@@ -166,7 +168,8 @@ fun MediaDetailScreen(
     var exiting by remember { mutableStateOf(false) }
     val targetPreviewBounds = previewBounds[currentItem.id]
         ?: previewBounds[detailItems[initialIndex].id]
-    val activity = LocalContext.current as? Activity
+    val context = LocalContext.current
+    val activity = context as? Activity
 
     DisposableEffect(activity) {
         val window = activity?.window
@@ -229,6 +232,21 @@ fun MediaDetailScreen(
         onCurrentIndexChange(currentPage)
         onLoadDetails(currentItem)
     }
+    LaunchedEffect(settledPage, detailItems.size) {
+        listOf(settledPage - 1, settledPage + 1)
+            .mapNotNull(detailItems::getOrNull)
+            .filter { it.kind == MediaKind.Image }
+            .forEach { item ->
+                context.imageLoader.enqueue(
+                    ImageRequest.Builder(context)
+                        .data(item.uri)
+                        .size(Size.ORIGINAL)
+                        .precision(Precision.EXACT)
+                        .crossfade(false)
+                        .build(),
+                )
+            }
+    }
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -238,9 +256,13 @@ fun MediaDetailScreen(
         val detailWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
         val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val transitionFinished = transitionProgress.value >= 0.999f && !exiting
-        val currentMediaReady = currentItem.kind == MediaKind.Video ||
-            readyDetailImageIds[currentItem.id] == true
-        val detailMediaVisible = transitionFinished && currentMediaReady
+        val initialMediaReady = detailItems.firstOrNull { it.id == initialItemId }?.let { item ->
+            item.kind == MediaKind.Video || readyDetailImageIds[item.id] == true
+        } ?: true
+        val sharedTransitionVisible = exiting ||
+            !transitionFinished ||
+            (currentItem.id == initialItemId && !initialMediaReady)
+        val detailMediaVisible = !sharedTransitionVisible
         val currentImageScale = detailImageScales[currentItem.id] ?: 1f
         val currentImageOffset = detailImageOffsets[currentItem.id] ?: Offset.Zero
         val chromeVisible = showChrome && !exiting
@@ -271,6 +293,7 @@ fun MediaDetailScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .clipToBounds()
                         .then(
                             if (item.kind == MediaKind.Video) {
                                 Modifier.combinedClickable(
@@ -390,7 +413,7 @@ fun MediaDetailScreen(
             }
         }
         val destinationBounds = mediaBounds?.let { fittedImageBounds(it, currentItem) }
-        if (!detailMediaVisible && destinationBounds != null) {
+        if (sharedTransitionVisible && destinationBounds != null) {
             SharedTransitionImage(
                 item = currentItem,
                 sourceBounds = targetPreviewBounds ?: destinationBounds,
@@ -614,6 +637,7 @@ private fun ZoomableDetailImage(
     val clickInteractionSource = remember(item.id) { MutableInteractionSource() }
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+    var fullImageReady by remember(item.id) { mutableStateOf(false) }
     SideEffect { onTransformChanged(scale, offset) }
     LaunchedEffect(active) {
         if (!active) {
@@ -647,18 +671,7 @@ private fun ZoomableDetailImage(
         } else maxHeight
         val fittedWidthPx = with(density) { fittedWidth.toPx() }
         val fittedHeightPx = with(density) { fittedHeight.toPx() }
-        AsyncImage(
-            model = remember(item.uri) {
-                ImageRequest.Builder(context)
-                    .data(item.uri)
-                    .size(Size.ORIGINAL)
-                    .precision(Precision.EXACT)
-                    .crossfade(false)
-                    .build()
-            },
-            contentDescription = item.displayName,
-            contentScale = ContentScale.Fit,
-            onSuccess = { onImageReady() },
+        Box(
             modifier = Modifier
                 .width(fittedWidth)
                 .height(fittedHeight)
@@ -667,9 +680,36 @@ private fun ZoomableDetailImage(
                     scaleY = scale
                     translationX = offset.x
                     translationY = offset.y
-                }
-                ,
-        )
+                },
+        ) {
+            MediaThumbnail(
+                item = item,
+                contentDescription = item.displayName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+            AsyncImage(
+                model = remember(item.uri) {
+                    ImageRequest.Builder(context)
+                        .data(item.uri)
+                        .size(Size.ORIGINAL)
+                        .precision(Precision.EXACT)
+                        .crossfade(false)
+                        .build()
+                },
+                contentDescription = item.displayName,
+                contentScale = ContentScale.Fit,
+                onSuccess = {
+                    fullImageReady = true
+                    onImageReady()
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = if (fullImageReady) 1f else 0f
+                    },
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
