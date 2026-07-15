@@ -35,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -46,20 +47,28 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import coil.imageLoader
 import com.glasssky.privateapp.glassskygallery.data.model.LibrarySnapshot
 import com.glasssky.privateapp.glassskygallery.data.model.MediaItem
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 //图集内图片减少动画
 private const val GALLERY_ITEM_REMOVAL_FADE_DURATION_MS = 100
 private const val GALLERY_ITEM_PLACEMENT_DURATION_MS = 100
+private const val ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE = "album-grid-thumbnail"
 
 @Composable
 fun AlbumScreen(
@@ -129,6 +138,24 @@ fun AlbumScreen(
     var returnRemovalOverlays by remember { mutableStateOf(emptyList<RemovedMediaOverlay>()) }
     var returnTransitionActive by remember { mutableStateOf(false) }
     var gridBounds by remember { mutableStateOf(Rect.Zero) }
+    var gridViewportWidthPx by remember { mutableStateOf(0) }
+    val gridThumbnailSizePx = remember(gridViewportWidthPx, snapshot.imageGridColumns, gapPx) {
+        if (gridViewportWidthPx <= 0) {
+            GALLERY_THUMBNAIL_MAX_SIZE_PX
+        } else {
+            val totalGap = gapPx * (snapshot.imageGridColumns - 1).coerceAtLeast(0)
+            (((gridViewportWidthPx - totalGap) / snapshot.imageGridColumns) * 1.15f)
+                .roundToInt()
+                .coerceIn(GALLERY_THUMBNAIL_MIN_SIZE_PX, GALLERY_THUMBNAIL_MAX_SIZE_PX)
+        }
+    }
+
+    AlbumGridThumbnailPrefetch(
+        items = gridItems,
+        gridState = gridState,
+        columns = snapshot.imageGridColumns,
+        targetSizePx = gridThumbnailSizePx,
+    )
 
     LaunchedEffect(detailPreviewFocusId, gridItems.map { it.id }) {
         val focusId = detailPreviewFocusId ?: return@LaunchedEffect
@@ -487,7 +514,13 @@ fun AlbumScreen(
                     .padding(innerPadding)
                     .fillMaxSize()
                     .clipToBounds()
-                    .onGloballyPositioned { gridBounds = it.boundsInRoot() },
+                    .onGloballyPositioned { coordinates ->
+                        gridBounds = coordinates.boundsInRoot()
+                        val measuredWidth = coordinates.size.width
+                        if (gridViewportWidthPx != measuredWidth) {
+                            gridViewportWidthPx = measuredWidth
+                        }
+                    },
             ) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(snapshot.imageGridColumns),
@@ -507,6 +540,8 @@ fun AlbumScreen(
                             item = item,
                             selected = displayedSelectedIds.contains(item.id),
                             showSelectionControls = displayedSelectionMode,
+                            thumbnailSizePx = gridThumbnailSizePx,
+                            thumbnailCacheNamespace = ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE,
                             modifier = Modifier.graphicsLayer {
                                 alpha = if (gridTransitionFrozen || item.id in hiddenGridItemIds) 0f else 1f
                             },
@@ -1024,6 +1059,183 @@ private fun interpolateRect(start: Rect, end: Rect, progress: Float): Rect = Rec
     right = start.right + (end.right - start.right) * progress,
     bottom = start.bottom + (end.bottom - start.bottom) * progress,
 )
+
+private data class GridThumbnailPrefetchViewport(
+    val firstIndex: Int,
+    val lastIndex: Int,
+)
+
+private data class GridThumbnailPrefetchCandidate(
+    val item: MediaItem,
+    val priority: MediaThumbnailLoadPriority,
+)
+
+private data class ActiveGridThumbnailPrefetch(
+    val job: Job,
+    val priority: MediaThumbnailLoadPriority,
+    var started: Boolean = false,
+)
+
+@Composable
+private fun AlbumGridThumbnailPrefetch(
+    items: List<MediaItem>,
+    gridState: LazyGridState,
+    columns: Int,
+    targetSizePx: Int,
+) {
+    val context = LocalContext.current
+    val imageLoader = context.imageLoader
+
+    LaunchedEffect(items, gridState, columns, targetSizePx) {
+        if (items.isEmpty() || columns <= 0) return@LaunchedEffect
+        val prefetchSemaphore = Semaphore(GALLERY_THUMBNAIL_PREFETCH_CONCURRENCY)
+        val activePrefetches = mutableMapOf<Long, ActiveGridThumbnailPrefetch>()
+        var retainedItems = emptyMap<Long, MediaItem>()
+        var previousFirstIndex: Int? = null
+        var movingForward = true
+
+        try {
+            snapshotFlow {
+                val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                if (visibleItems.isEmpty()) {
+                    null
+                } else {
+                    GridThumbnailPrefetchViewport(
+                        firstIndex = visibleItems.minOf { it.index }.coerceIn(items.indices),
+                        lastIndex = visibleItems.maxOf { it.index }.coerceIn(items.indices),
+                    )
+                }
+            }.collect { viewport ->
+                if (viewport == null) return@collect
+
+                previousFirstIndex?.let { previousIndex ->
+                    when {
+                        viewport.firstIndex > previousIndex -> movingForward = true
+                        viewport.firstIndex < previousIndex -> movingForward = false
+                    }
+                }
+                previousFirstIndex = viewport.firstIndex
+
+                val visibleCount = (viewport.lastIndex - viewport.firstIndex + 1).coerceAtLeast(columns)
+                val aheadCount = visibleCount * GALLERY_THUMBNAIL_PREFETCH_AHEAD_SCREENS
+                val behindCount = visibleCount * GALLERY_THUMBNAIL_PREFETCH_BEHIND_SCREENS
+                val movingDirectionIndices = if (movingForward) {
+                    ((viewport.lastIndex + 1)..minOf(items.lastIndex, viewport.lastIndex + aheadCount))
+                        .takeIf { !it.isEmpty() }
+                        ?.toList()
+                        .orEmpty()
+                } else {
+                    ((viewport.firstIndex - 1) downTo maxOf(0, viewport.firstIndex - aheadCount))
+                        .takeIf { !it.isEmpty() }
+                        ?.toList()
+                        .orEmpty()
+                }
+                val oppositeDirectionIndices = if (movingForward) {
+                    ((viewport.firstIndex - 1) downTo maxOf(0, viewport.firstIndex - behindCount))
+                        .takeIf { !it.isEmpty() }
+                        ?.toList()
+                        .orEmpty()
+                } else {
+                    ((viewport.lastIndex + 1)..minOf(items.lastIndex, viewport.lastIndex + behindCount))
+                        .takeIf { !it.isEmpty() }
+                        ?.toList()
+                        .orEmpty()
+                }
+                val candidates = buildList {
+                    movingDirectionIndices.forEach { index ->
+                        add(GridThumbnailPrefetchCandidate(items[index], MediaThumbnailLoadPriority.Ahead))
+                    }
+                    oppositeDirectionIndices.forEach { index ->
+                        add(GridThumbnailPrefetchCandidate(items[index], MediaThumbnailLoadPriority.Behind))
+                    }
+                }
+                val candidateById = candidates.associateBy { it.item.id }
+                val visibleIds = items.subList(viewport.firstIndex, viewport.lastIndex + 1)
+                    .mapTo(mutableSetOf()) { it.id }
+
+                activePrefetches.toMap().forEach { (mediaId, active) ->
+                    val candidate = candidateById[mediaId]
+                    val shouldCancel = when {
+                        candidate != null -> !active.started ||
+                            candidate.priority.order < active.priority.order
+                        mediaId in visibleIds -> !active.started
+                        else -> true
+                    }
+                    if (shouldCancel) {
+                        activePrefetches.remove(mediaId)
+                        active.job.cancel()
+                    }
+                }
+
+                val retentionCount = visibleCount * GALLERY_THUMBNAIL_CACHE_RETENTION_SCREENS
+                val retentionStart = maxOf(0, viewport.firstIndex - retentionCount)
+                val retentionEnd = minOf(items.lastIndex, viewport.lastIndex + retentionCount)
+                val newRetainedItems = items.subList(retentionStart, retentionEnd + 1).associateBy { it.id }
+                (retainedItems.keys - newRetainedItems.keys).forEach { mediaId ->
+                    retainedItems[mediaId]?.let { item ->
+                        imageLoader.memoryCache?.remove(
+                            mediaThumbnailMemoryCacheKey(
+                                item = item,
+                                targetSizePx = targetSizePx,
+                                cacheNamespace = ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE,
+                            ),
+                        )
+                    }
+                }
+                retainedItems = newRetainedItems
+
+                candidates.forEach { candidate ->
+                    val item = candidate.item
+                    if (item.id in activePrefetches) return@forEach
+                    val cacheKey = mediaThumbnailMemoryCacheKey(
+                        item = item,
+                        targetSizePx = targetSizePx,
+                        cacheNamespace = ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE,
+                    )
+                    if (imageLoader.memoryCache?.get(cacheKey) != null) return@forEach
+
+                    lateinit var prefetchJob: Job
+                    prefetchJob = launch(start = CoroutineStart.LAZY) {
+                        try {
+                            prefetchSemaphore.withPermit {
+                                activePrefetches[item.id]?.started = true
+                                imageLoader.execute(
+                                    buildMediaThumbnailRequest(
+                                        context = context,
+                                        item = item,
+                                        targetSizePx = targetSizePx,
+                                        cacheNamespace = ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE,
+                                        loadPriority = candidate.priority,
+                                    ),
+                                )
+                            }
+                        } finally {
+                            if (activePrefetches[item.id]?.job === prefetchJob) {
+                                activePrefetches.remove(item.id)
+                            }
+                        }
+                    }
+                    activePrefetches[item.id] = ActiveGridThumbnailPrefetch(
+                        job = prefetchJob,
+                        priority = candidate.priority,
+                    )
+                    prefetchJob.start()
+                }
+            }
+        } finally {
+            activePrefetches.values.forEach { it.job.cancel() }
+            retainedItems.values.forEach { item ->
+                imageLoader.memoryCache?.remove(
+                    mediaThumbnailMemoryCacheKey(
+                        item = item,
+                        targetSizePx = targetSizePx,
+                        cacheNamespace = ALBUM_GRID_THUMBNAIL_CACHE_NAMESPACE,
+                    ),
+                )
+            }
+        }
+    }
+}
 
 private suspend fun LazyGridState.ensureAlbumItemFullyVisible(index: Int) {
     val currentLayoutInfo = layoutInfo

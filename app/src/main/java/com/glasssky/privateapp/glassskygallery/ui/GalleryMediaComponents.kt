@@ -6,6 +6,7 @@
 
 package com.glasssky.privateapp.glassskygallery.ui
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -67,6 +68,7 @@ import androidx.media3.common.MediaItem as PlayerMediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.request.videoFrameMillis
@@ -75,22 +77,35 @@ import com.glasssky.privateapp.glassskygallery.data.model.MediaItem
 import com.glasssky.privateapp.glassskygallery.data.model.MediaKind
 import kotlinx.coroutines.flow.collectLatest
 
+private const val DEFAULT_MEDIA_THUMBNAIL_CACHE_NAMESPACE = "media-thumbnail"
+
 @Composable
 fun MediaThumbnail(
     item: MediaItem,
     contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    targetSizePx: Int = 512,
+    cacheNamespace: String = DEFAULT_MEDIA_THUMBNAIL_CACHE_NAMESPACE,
+    loadPriority: MediaThumbnailLoadPriority = MediaThumbnailLoadPriority.Visible,
 ) {
     val context = LocalContext.current
-    val model = remember(item.uri, item.kind) {
-        ImageRequest.Builder(context)
-            .data(item.uri)
-            .apply { if (item.kind == MediaKind.Video) videoFrameMillis(0) }
-            .size(512)
-            .precision(Precision.INEXACT)
-            .crossfade(false)
-            .build()
+    val model = remember(
+        item.id,
+        item.uri,
+        item.kind,
+        item.dateModified,
+        targetSizePx,
+        cacheNamespace,
+        loadPriority,
+    ) {
+        buildMediaThumbnailRequest(
+            context = context,
+            item = item,
+            targetSizePx = targetSizePx,
+            cacheNamespace = cacheNamespace,
+            loadPriority = loadPriority,
+        )
     }
     AsyncImage(
         model = model,
@@ -98,6 +113,34 @@ fun MediaThumbnail(
         modifier = modifier,
         contentScale = contentScale,
     )
+}
+
+internal fun mediaThumbnailMemoryCacheKey(
+    item: MediaItem,
+    targetSizePx: Int,
+    cacheNamespace: String = DEFAULT_MEDIA_THUMBNAIL_CACHE_NAMESPACE,
+): MemoryCache.Key {
+    val boundedSize = targetSizePx.coerceAtLeast(1)
+    return MemoryCache.Key("$cacheNamespace:${item.id}:${item.dateModified}:$boundedSize")
+}
+
+internal fun buildMediaThumbnailRequest(
+    context: Context,
+    item: MediaItem,
+    targetSizePx: Int,
+    cacheNamespace: String = DEFAULT_MEDIA_THUMBNAIL_CACHE_NAMESPACE,
+    loadPriority: MediaThumbnailLoadPriority = MediaThumbnailLoadPriority.Visible,
+) : ImageRequest {
+    val boundedSize = targetSizePx.coerceAtLeast(1)
+    return ImageRequest.Builder(context)
+        .data(item.uri)
+        .apply { if (item.kind == MediaKind.Video) videoFrameMillis(0) }
+        .size(boundedSize)
+        .precision(Precision.INEXACT)
+        .memoryCacheKey(mediaThumbnailMemoryCacheKey(item, boundedSize, cacheNamespace))
+        .dispatcher(ThumbnailLoadScheduler.dispatcher(loadPriority))
+        .crossfade(false)
+        .build()
 }
 
 @Composable
@@ -172,6 +215,8 @@ fun MediaRow(
     selectedIds: Set<Long>,
     showSelectionControls: Boolean,
     gap: Dp,
+    thumbnailSizePx: Int = 512,
+    thumbnailCacheNamespace: String = DEFAULT_MEDIA_THUMBNAIL_CACHE_NAMESPACE,
     onClick: (MediaItem, Rect) -> Unit,
     onLongClick: (MediaItem) -> Unit,
     onExpand: (MediaItem, Rect) -> Unit,
@@ -197,6 +242,8 @@ fun MediaRow(
                         item = item,
                         selected = selectedIds.contains(item.id),
                         showSelectionControls = showSelectionControls,
+                        thumbnailSizePx = thumbnailSizePx,
+                        thumbnailCacheNamespace = thumbnailCacheNamespace,
                         onClick = { bounds -> onClick(item, bounds) },
                         onLongClick = { onLongClick(item) },
                         onExpand = { bounds -> onExpand(item, bounds) },
@@ -216,6 +263,8 @@ fun MediaGridCell(
     selected: Boolean,
     showSelectionControls: Boolean,
     modifier: Modifier = Modifier,
+    thumbnailSizePx: Int = 512,
+    thumbnailCacheNamespace: String = DEFAULT_MEDIA_THUMBNAIL_CACHE_NAMESPACE,
     onClick: (Rect) -> Unit,
     onLongClick: () -> Unit,
     onExpand: (Rect) -> Unit,
@@ -249,6 +298,9 @@ fun MediaGridCell(
             item = item,
             contentDescription = item.displayName,
             contentScale = ContentScale.Crop,
+            targetSizePx = thumbnailSizePx,
+            cacheNamespace = thumbnailCacheNamespace,
+            loadPriority = MediaThumbnailLoadPriority.Visible,
             modifier = Modifier.fillMaxSize(),
         )
 
