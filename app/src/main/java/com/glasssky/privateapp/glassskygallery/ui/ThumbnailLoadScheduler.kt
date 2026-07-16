@@ -11,13 +11,13 @@ import kotlinx.coroutines.CoroutineDispatcher
 internal const val GALLERY_THUMBNAIL_MIN_SIZE_PX = 192
 internal const val GALLERY_THUMBNAIL_MAX_SIZE_PX = 512
 //预取前方屏幕图片数
-internal const val GALLERY_THUMBNAIL_PREFETCH_AHEAD_SCREENS = 5
+internal const val GALLERY_THUMBNAIL_PREFETCH_AHEAD_SCREENS = 10
 //预取后方屏幕图片数
-internal const val GALLERY_THUMBNAIL_PREFETCH_BEHIND_SCREENS = 3
+internal const val GALLERY_THUMBNAIL_PREFETCH_BEHIND_SCREENS = 6
 //缓存屏幕图片数
-internal const val GALLERY_THUMBNAIL_CACHE_RETENTION_SCREENS = 5
-//预取图片最多可用线程数
-internal const val GALLERY_THUMBNAIL_PREFETCH_CONCURRENCY = 12
+internal const val GALLERY_THUMBNAIL_CACHE_RETENTION_SCREENS = 10
+//线程数
+internal const val THREAD_COUNT = 6
 
 enum class MediaThumbnailLoadPriority(val order: Int) {
     Visible(0),
@@ -26,7 +26,6 @@ enum class MediaThumbnailLoadPriority(val order: Int) {
 }
 
 internal object ThumbnailLoadScheduler {
-    private const val THREAD_COUNT = 12
     private val sequence = AtomicLong()
     private val executor = ThreadPoolExecutor(
         THREAD_COUNT,

@@ -353,7 +353,7 @@ private fun ImagesListThumbnailPrefetch(
 
     LaunchedEffect(items, listEntries, rowStartIndexLookup, listState, columns, targetSizePx) {
         if (items.isEmpty() || columns <= 0) return@LaunchedEffect
-        val prefetchSemaphore = Semaphore(GALLERY_THUMBNAIL_PREFETCH_CONCURRENCY)
+        val prefetchSemaphore = Semaphore(THREAD_COUNT)
         val activePrefetches = mutableMapOf<Long, ActiveImagesThumbnailPrefetch>()
         var previousFirstIndex: Int? = null
         var movingForward = true
