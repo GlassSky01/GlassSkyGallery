@@ -1129,7 +1129,7 @@ private fun AlbumGridThumbnailPrefetch(
 
     LaunchedEffect(items, gridState, columns, targetSizePx, protectedCacheIds) {
         if (items.isEmpty() || columns <= 0) return@LaunchedEffect
-        val prefetchSemaphore = Semaphore(GALLERY_THUMBNAIL_PREFETCH_CONCURRENCY)
+        val prefetchSemaphore = Semaphore(THREAD_COUNT)
         val activePrefetches = mutableMapOf<Long, ActiveGridThumbnailPrefetch>()
         var previousFirstIndex: Int? = null
         var movingForward = true
