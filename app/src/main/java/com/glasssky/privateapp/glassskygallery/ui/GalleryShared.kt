@@ -9,6 +9,9 @@ import com.glasssky.privateapp.glassskygallery.data.db.TagEntity
 import com.glasssky.privateapp.glassskygallery.data.db.TagGroupEntity
 import com.glasssky.privateapp.glassskygallery.data.model.LibrarySnapshot
 import com.glasssky.privateapp.glassskygallery.data.model.MediaItem
+import com.glasssky.privateapp.glassskygallery.data.repo.MediaSortDirection
+import com.glasssky.privateapp.glassskygallery.data.repo.MediaSortField
+import com.glasssky.privateapp.glassskygallery.data.repo.MediaSortPreference
 
 data class ImportAlbumOption(
     val key: String?,
@@ -57,21 +60,20 @@ fun resolveAlbumItems(snapshot: LibrarySnapshot, route: Route.Album): List<Media
     return categoryItems.sortedByDescending { it.sortTimestamp }
 }
 
-fun sortItems(items: List<MediaItem>, mode: SortMode): List<MediaItem> {
-    return when (mode) {
-        SortMode.NewestFirst -> items.sortedWith(
-            compareByDescending<MediaItem> { it.sortTimestamp }
-                .thenByDescending { it.id },
-        )
-        SortMode.OldestFirst -> items.sortedWith(
-            compareBy<MediaItem> { it.sortTimestamp }
-                .thenBy { it.id },
-        )
-        SortMode.Name -> items.sortedWith(
-            compareBy<MediaItem> { it.displayName.lowercase() }
-                .thenBy { it.id },
-        )
+fun sortItems(items: List<MediaItem>, preference: MediaSortPreference): List<MediaItem> {
+    val comparator = when (preference.field) {
+        MediaSortField.CreatedTime -> compareBy<MediaItem> { it.createdTimestamp }
+        MediaSortField.SavedTime -> compareBy<MediaItem> { it.savedTimestamp }
+        MediaSortField.ModifiedTime -> compareBy<MediaItem> { it.dateModified }
+        MediaSortField.Name -> compareBy<MediaItem> { it.displayName.lowercase() }
+        MediaSortField.FileSize -> compareBy<MediaItem> { it.sizeBytes }
+    }.thenBy { it.id }
+    val resolvedComparator = if (preference.direction == MediaSortDirection.Descending) {
+        comparator.reversed()
+    } else {
+        comparator
     }
+    return items.sortedWith(resolvedComparator)
 }
 
 fun chunkIntoRows(items: List<MediaItem>, columns: Int): List<List<MediaItem?>> {

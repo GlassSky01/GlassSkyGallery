@@ -11,6 +11,10 @@ import com.glasssky.privateapp.glassskygallery.data.model.CategorySummary
 import com.glasssky.privateapp.glassskygallery.data.model.LibrarySnapshot
 import com.glasssky.privateapp.glassskygallery.data.model.MediaItem
 import com.glasssky.privateapp.glassskygallery.data.repo.LibraryRepository
+import com.glasssky.privateapp.glassskygallery.data.repo.MediaSortDirection
+import com.glasssky.privateapp.glassskygallery.data.repo.MediaSortField
+import com.glasssky.privateapp.glassskygallery.data.repo.MediaSortPreference
+import com.glasssky.privateapp.glassskygallery.data.repo.MediaDeduplicationPlan
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,12 +30,6 @@ enum class BottomTab {
     Images,
     Albums,
     Categories,
-}
-
-enum class SortMode {
-    NewestFirst,
-    OldestFirst,
-    Name,
 }
 
 enum class MediaCopyMode {
@@ -95,13 +93,14 @@ data class GalleryUiState(
     val allTags: Set<Long> = emptySet(),
     val excludedTags: Set<Long> = emptySet(),
     val categorySearchExpanded: Boolean = false,
-    val sortMode: SortMode = SortMode.NewestFirst,
+    val sortPreference: MediaSortPreference = MediaSortPreference(),
     val isBusy: Boolean = false,
     val busyOverlayVisible: Boolean = true,
     val busyTitle: String = "",
     val busyCompleted: Int = 0,
     val busyTotal: Int = 0,
     val busyInterruptionPrompt: BusyInterruptionPrompt? = null,
+    val refreshDeduplicationPrompt: RefreshDeduplicationPrompt? = null,
     val deleteAuthorizationRequest: DeleteAuthorizationRequest? = null,
     val detailReturnRequest: DetailReturnRequest? = null,
     val message: String? = null,
@@ -115,6 +114,11 @@ data class BusyInterruptionPrompt(
 data class DeleteAuthorizationRequest(
     val id: Long,
     val pendingIntent: PendingIntent,
+)
+
+data class RefreshDeduplicationPrompt(
+    val duplicateCount: Int,
+    val groupCount: Int,
 )
 
 data class DetailInfoState(
@@ -141,6 +145,8 @@ class GalleryViewModel(
     private val detailDeleteQueue = ArrayDeque<DetailDeleteTask>()
     private var detailDeleteQueueJob: Job? = null
     private var pendingDetailDeleteAuthorization: CompletableDeferred<Boolean>? = null
+    private var pendingRefreshDeduplicationPlan: MediaDeduplicationPlan? = null
+    private var pendingRefreshDeduplicationAuthorization: MediaDeduplicationPlan? = null
     private var pendingBusyAction: (() -> Unit)? = null
     private var pendingSnapshot: LibrarySnapshot? = null
     private val _uiState = MutableStateFlow(GalleryUiState())
@@ -156,6 +162,11 @@ class GalleryViewModel(
                 } else {
                     _uiState.update { current -> current.copy(snapshot = snapshot) }
                 }
+            }
+        }
+        viewModelScope.launch {
+            repository.mediaSortPreference.collect { preference ->
+                _uiState.update { state -> state.copy(sortPreference = preference) }
             }
         }
         viewModelScope.launch {
@@ -253,6 +264,77 @@ class GalleryViewModel(
         }
     }
 
+    fun deduplicateAlbum(items: List<MediaItem>) {
+        if (items.size < 2) {
+            _uiState.update { it.copy(message = "未发现重复图片") }
+            return
+        }
+        requestOperationStart("正在检查重复图片") {
+            var plan = MediaDeduplicationPlan()
+            launchBusyOperation(
+                title = "正在检查重复图片",
+                successText = "未发现重复图片",
+                cancellationText = "去重检查已取消",
+                failureText = "去重检查失败",
+                onResult = { succeeded ->
+                    if (succeeded && plan.duplicateItems.isNotEmpty()) {
+                        pendingRefreshDeduplicationPlan = plan
+                        _uiState.update { state ->
+                            state.copy(
+                                refreshDeduplicationPrompt = RefreshDeduplicationPrompt(
+                                    duplicateCount = plan.duplicateItems.size,
+                                    groupCount = plan.groups.size,
+                                ),
+                                message = null,
+                            )
+                        }
+                    }
+                },
+            ) {
+                plan = repository.findDuplicateMedia(items)
+            }
+        }
+    }
+
+    fun dismissRefreshDeduplication() {
+        pendingRefreshDeduplicationPlan = null
+        _uiState.update {
+            it.copy(refreshDeduplicationPrompt = null, message = "已取消去重")
+        }
+    }
+
+    fun confirmRefreshDeduplication() {
+        val plan = pendingRefreshDeduplicationPlan ?: return dismissRefreshDeduplication()
+        pendingRefreshDeduplicationPlan = null
+        _uiState.update { it.copy(refreshDeduplicationPrompt = null) }
+        requestOperationStart("正在合并重复图片") {
+            val deleteRequest = repository.createDeleteRequest(plan.duplicateItems)
+            if (deleteRequest != null) {
+                pendingRefreshDeduplicationAuthorization = plan
+                _uiState.update { state ->
+                    state.copy(
+                        deleteAuthorizationRequest = DeleteAuthorizationRequest(
+                            id = ++deleteAuthorizationId,
+                            pendingIntent = deleteRequest,
+                        ),
+                    )
+                }
+            } else {
+                launchBusyOperation(
+                    title = "正在合并重复图片",
+                    successText = "重复图片已合并",
+                    failureText = "去重失败",
+                ) { onProgress ->
+                    repository.applyDuplicateMediaPlan(
+                        plan = plan,
+                        filesAlreadyDeleted = false,
+                        onProgress = onProgress,
+                    )
+                }
+            }
+        }
+    }
+
     private fun openDetailWithOptions(
         items: List<MediaItem>,
         index: Int,
@@ -284,7 +366,7 @@ class GalleryViewModel(
                 backRoute = frozenBackRoute,
                 liveBackRoute = liveBackRoute,
                 previewAnchors = DetailPreviewAnchors(),
-            ).withUpdatedPreviewAnchors(state.snapshot, state.sortMode)
+            ).withUpdatedPreviewAnchors(state.snapshot, state.sortPreference)
             state.copy(route = detailRoute, detailReturnRequest = null)
         }
     }
@@ -293,13 +375,13 @@ class GalleryViewModel(
         _uiState.update { state ->
             when (val route = state.route) {
                 is Route.Detail -> {
-                    val refreshedRoute = route.withUpdatedPreviewAnchors(state.snapshot, state.sortMode)
+                    val refreshedRoute = route.withUpdatedPreviewAnchors(state.snapshot, state.sortPreference)
                     state.copy(
                         route = refreshedRoute.backRoute,
                         detailReturnRequest = buildDetailReturnRequest(
                             refreshedRoute,
                             state.snapshot,
-                            state.sortMode,
+                            state.sortPreference,
                         ),
                     )
                 }
@@ -320,7 +402,7 @@ class GalleryViewModel(
             if (route.items.isEmpty()) return@update state
             val updatedRoute = route.copy(
                 currentIndex = index.coerceIn(route.items.indices),
-            ).withUpdatedPreviewAnchors(state.snapshot, state.sortMode)
+            ).withUpdatedPreviewAnchors(state.snapshot, state.sortPreference)
             state.copy(route = updatedRoute)
         }
     }
@@ -364,7 +446,7 @@ class GalleryViewModel(
                 selectedIds = updatedSelectedIds,
                 backRoute = updatedBackRoute,
                 liveBackRoute = updatedLiveBackRoute,
-            ).withUpdatedPreviewAnchors(state.snapshot, state.sortMode)
+            ).withUpdatedPreviewAnchors(state.snapshot, state.sortPreference)
             state.copy(route = updatedRoute, detailReturnRequest = null)
         }
     }
@@ -392,8 +474,21 @@ class GalleryViewModel(
         _uiState.update { it.copy(excludedTags = tags) }
     }
 
-    fun setSortMode(mode: SortMode) {
-        _uiState.update { it.copy(sortMode = mode) }
+    fun setSortField(field: MediaSortField) {
+        val current = _uiState.value.sortPreference
+        val updated = if (current.field == field) {
+            current.copy(
+                direction = if (current.direction == MediaSortDirection.Descending) {
+                    MediaSortDirection.Ascending
+                } else {
+                    MediaSortDirection.Descending
+                },
+            )
+        } else {
+            MediaSortPreference(field = field, direction = MediaSortDirection.Descending)
+        }
+        _uiState.update { it.copy(sortPreference = updated) }
+        viewModelScope.launch { repository.updateMediaSortPreference(updated) }
     }
 
     fun updateImageColumns(value: Int) {
@@ -445,12 +540,12 @@ class GalleryViewModel(
             val liveIdsBefore = previewItemsForRoute(
                 state.snapshot,
                 route.liveBackRoute,
-                state.sortMode,
+                state.sortPreference,
             ).mapTo(hashSetOf()) { it.id }
             val liveIdsAfter = previewItemsForRoute(
                 updatedSnapshot,
                 route.liveBackRoute,
-                state.sortMode,
+                state.sortPreference,
             ).mapTo(hashSetOf()) { it.id }
             val newlyIllegalIds = mediaIds.toSet().intersect(liveIdsBefore) - liveIdsAfter
             if (newlyIllegalIds.isEmpty()) {
@@ -632,6 +727,25 @@ class GalleryViewModel(
     }
 
     fun completeDeleteAuthorization(granted: Boolean) {
+        pendingRefreshDeduplicationAuthorization?.let { plan ->
+            pendingRefreshDeduplicationAuthorization = null
+            if (!granted) {
+                _uiState.update { it.copy(message = "已取消去重") }
+                return
+            }
+            launchBusyOperation(
+                title = "正在合并重复图片",
+                successText = "重复图片已合并",
+                failureText = "去重失败",
+            ) { onProgress ->
+                repository.applyDuplicateMediaPlan(
+                    plan = plan,
+                    filesAlreadyDeleted = true,
+                    onProgress = onProgress,
+                )
+            }
+            return
+        }
         pendingDetailDeleteAuthorization?.let { authorization ->
             if (!authorization.isCompleted) authorization.complete(granted)
             return
@@ -956,9 +1070,9 @@ class GalleryViewModel(
 
     private fun Route.Detail.withUpdatedPreviewAnchors(
         snapshot: LibrarySnapshot,
-        sortMode: SortMode,
+        sortPreference: MediaSortPreference,
     ): Route.Detail {
-        val liveItems = previewItemsForRoute(snapshot, liveBackRoute, sortMode)
+        val liveItems = previewItemsForRoute(snapshot, liveBackRoute, sortPreference)
         val liveIds = liveItems.mapTo(hashSetOf()) { it.id }
         val index = currentIndex.takeIf { it in items.indices }
         val currentId = index?.let { items[it].id }
@@ -989,10 +1103,10 @@ class GalleryViewModel(
     private fun previewItemsForRoute(
         snapshot: LibrarySnapshot,
         route: Route,
-        sortMode: SortMode,
+        sortPreference: MediaSortPreference,
     ): List<MediaItem> = when (route) {
         is Route.Home -> if (route.tab == BottomTab.Images) snapshot.deviceMedia.reversed() else emptyList()
-        is Route.Album -> sortItems(resolveAlbumItems(snapshot, route), sortMode).reversed()
+        is Route.Album -> sortItems(resolveAlbumItems(snapshot, route), sortPreference).reversed()
         is Route.Detail -> route.items
     }
 
@@ -1004,11 +1118,11 @@ class GalleryViewModel(
     private fun buildDetailReturnRequest(
         route: Route.Detail,
         snapshot: LibrarySnapshot,
-        sortMode: SortMode,
+        sortPreference: MediaSortPreference,
     ): DetailReturnRequest {
-        val sourceIds = previewItemsForRoute(snapshot, route.backRoute, sortMode)
+        val sourceIds = previewItemsForRoute(snapshot, route.backRoute, sortPreference)
             .mapTo(hashSetOf()) { it.id }
-        val targetIds = previewItemsForRoute(snapshot, route.liveBackRoute, sortMode)
+        val targetIds = previewItemsForRoute(snapshot, route.liveBackRoute, sortPreference)
             .mapTo(hashSetOf()) { it.id }
         val removedIds = sourceIds - targetIds
         return DetailReturnRequest(

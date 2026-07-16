@@ -213,7 +213,8 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                         route.albumKey.orEmpty(),
                         route.categoryKey.orEmpty(),
                         route.title,
-                        uiState.sortMode.name,
+                        uiState.sortPreference.field.name,
+                        uiState.sortPreference.direction.name,
                     ).joinToString("|")
                     val initialItem = if (albumItems.isEmpty()) 0 else {
                         ((albumItems.lastIndex / uiState.snapshot.imageGridColumns) *
@@ -227,12 +228,13 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                         title = route.title,
                         items = albumItems,
                         snapshot = uiState.snapshot,
-                        sortMode = uiState.sortMode,
+                        sortPreference = uiState.sortPreference,
                         editable = route.editable,
                         gridState = albumGridState,
                         onBack = viewModel::navigateBack,
                         onRefresh = viewModel::refreshApp,
-                        onSetSortMode = viewModel::setSortMode,
+                        onDeduplicate = viewModel::deduplicateAlbum,
+                        onSetSortField = viewModel::setSortField,
                         onOpenDetail = viewModel::openDetail,
                         onUpdateColumns = viewModel::updateImageColumns,
                         onReplaceTags = viewModel::saveTags,
@@ -323,7 +325,8 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                                 previewRoute.albumKey.orEmpty(),
                                 previewRoute.categoryKey.orEmpty(),
                                 previewRoute.title,
-                                uiState.sortMode.name,
+                                uiState.sortPreference.field.name,
+                                uiState.sortPreference.direction.name,
                             ).joinToString("|")
                             val initialItem = if (albumItems.isEmpty()) 0 else {
                                 ((albumItems.lastIndex / uiState.snapshot.imageGridColumns) *
@@ -337,12 +340,13 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                                 title = previewRoute.title,
                                 items = albumItems,
                                 snapshot = uiState.snapshot,
-                                sortMode = uiState.sortMode,
+                                sortPreference = uiState.sortPreference,
                                 editable = previewRoute.editable,
                                 gridState = albumGridState,
                                 onBack = {},
                                 onRefresh = viewModel::refreshApp,
-                                onSetSortMode = viewModel::setSortMode,
+                                onDeduplicate = viewModel::deduplicateAlbum,
+                                onSetSortField = viewModel::setSortField,
                                 onOpenDetail = viewModel::openDetail,
                                 onUpdateColumns = viewModel::updateImageColumns,
                                 onReplaceTags = viewModel::saveTags,
@@ -468,6 +472,16 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                 confirmText = "中断并继续",
                 onDismiss = viewModel::dismissBusyInterruption,
                 onConfirm = viewModel::confirmBusyInterruption,
+            )
+        }
+
+        uiState.refreshDeduplicationPrompt?.let { prompt ->
+            ConfirmDialog(
+                title = "删除重复图片？",
+                body = "发现${prompt.groupCount}组重复图片，去重后将删除${prompt.duplicateCount}个重复文件，并把标签合并到保留图片。",
+                confirmText = "合并并删除",
+                onDismiss = viewModel::dismissRefreshDeduplication,
+                onConfirm = viewModel::confirmRefreshDeduplication,
             )
         }
 

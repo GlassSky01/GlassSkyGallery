@@ -56,6 +56,8 @@ import androidx.compose.ui.zIndex
 import coil.imageLoader
 import com.glasssky.privateapp.glassskygallery.data.model.LibrarySnapshot
 import com.glasssky.privateapp.glassskygallery.data.model.MediaItem
+import com.glasssky.privateapp.glassskygallery.data.repo.MediaSortField
+import com.glasssky.privateapp.glassskygallery.data.repo.MediaSortPreference
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -77,12 +79,13 @@ fun AlbumScreen(
     title: String,
     items: List<MediaItem>,
     snapshot: LibrarySnapshot,
-    sortMode: SortMode,
+    sortPreference: MediaSortPreference,
     editable: Boolean,
     gridState: LazyGridState,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
-    onSetSortMode: (SortMode) -> Unit,
+    onDeduplicate: (List<MediaItem>) -> Unit,
+    onSetSortField: (MediaSortField) -> Unit,
     onOpenDetail: (List<MediaItem>, Int, String, Set<Long>?, Map<Long, Rect>) -> Unit,
     onUpdateColumns: (Int) -> Unit,
     onReplaceTags: (List<Long>, Set<Long>) -> Unit,
@@ -120,7 +123,7 @@ fun AlbumScreen(
     val gapPx = with(LocalDensity.current) { 1.dp.toPx() }
     val allowImportSelection = !editable
     val selectionEnabled = editable || allowImportSelection
-    val sortedItems = remember(items, sortMode) { sortItems(items, sortMode) }
+    val sortedItems = remember(items, sortPreference) { sortItems(items, sortPreference) }
     val gridItems = remember(sortedItems) { sortedItems.reversed() }
     val scrollScope = rememberCoroutineScope()
     val selectedItems = remember(gridItems, displayedSelectedIds) { gridItems.filter { it.id in displayedSelectedIds } }
@@ -433,6 +436,7 @@ fun AlbumScreen(
                     allowAlbumActions = false,
                     editable = selectionEnabled,
                     expanded = albumMenuExpanded,
+                    sortPreference = sortPreference,
                     onBack = onBack,
                     onRefresh = onRefresh,
                     onToggleExpanded = { albumMenuExpanded = !albumMenuExpanded },
@@ -442,6 +446,10 @@ fun AlbumScreen(
                         selectionMode = true
                         selectedIds = emptySet()
                     },
+                    onDeduplicate = {
+                        albumMenuExpanded = false
+                        onDeduplicate(sortedItems)
+                    },
                     onChangeCover = {
                         albumMenuExpanded = false
                         coverPickMode = true
@@ -450,10 +458,7 @@ fun AlbumScreen(
                         albumMenuExpanded = false
                         showRenameDialog = true
                     },
-                    onSort = {
-                        albumMenuExpanded = false
-                        onSetSortMode(it)
-                    },
+                    onSortField = onSetSortField,
                 )
             }
         },

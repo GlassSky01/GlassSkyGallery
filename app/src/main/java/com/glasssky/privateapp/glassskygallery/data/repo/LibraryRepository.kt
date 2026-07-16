@@ -34,6 +34,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import java.util.zip.Deflater
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -48,6 +49,19 @@ import org.apache.commons.compress.archivers.sevenz.SevenZMethod
 import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
 import org.json.JSONArray
 import org.json.JSONObject
+
+data class MediaDeduplicationGroup(
+    val retained: MediaItem,
+    val duplicates: List<MediaItem>,
+    val mergedTagIds: Set<Long>,
+)
+
+data class MediaDeduplicationPlan(
+    val groups: List<MediaDeduplicationGroup> = emptyList(),
+) {
+    val duplicateItems: List<MediaItem>
+        get() = groups.flatMap { it.duplicates }
+}
 
 class LibraryRepository(
     private val context: Context,
@@ -68,6 +82,8 @@ class LibraryRepository(
     }
 
     private val refreshSignal = MutableStateFlow(0)
+
+    val mediaSortPreference: Flow<MediaSortPreference> = preferences.mediaSortPreference
 
     val snapshot: Flow<LibrarySnapshot> = refreshSignal
         .flatMapLatest {
@@ -138,8 +154,104 @@ class LibraryRepository(
         refreshSignal.value += 1
     }
 
+    suspend fun findDuplicateMedia(items: List<MediaItem>): MediaDeduplicationPlan = withContext(Dispatchers.IO) {
+        val distinctItems = items.distinctBy { it.id }
+        val tagIdsByMedia = dao.getAllMediaTags()
+            .groupBy { it.mediaId }
+            .mapValues { (_, refs) -> refs.mapTo(mutableSetOf()) { it.tagId } }
+        val hashCache = mutableMapOf<Uri, String?>()
+        val groups = mutableListOf<MediaDeduplicationGroup>()
+        distinctItems.groupBy { it.sizeBytes }.values.forEach { sameSizeItems ->
+            if (sameSizeItems.size < 2) return@forEach
+            val parents = IntArray(sameSizeItems.size) { it }
+            fun find(index: Int): Int {
+                var current = index
+                while (parents[current] != current) {
+                    parents[current] = parents[parents[current]]
+                    current = parents[current]
+                }
+                return current
+            }
+            fun union(first: Int, second: Int) {
+                val firstRoot = find(first)
+                val secondRoot = find(second)
+                if (firstRoot != secondRoot) parents[secondRoot] = firstRoot
+            }
+            for (firstIndex in 0 until sameSizeItems.lastIndex) {
+                val first = sameSizeItems[firstIndex]
+                for (secondIndex in firstIndex + 1 until sameSizeItems.size) {
+                    coroutineContext.ensureActive()
+                    val second = sameSizeItems[secondIndex]
+                    if (!dimensionsMatch(first, second)) continue
+                    val duplicate = if (sameFileName(first.displayName, second.displayName)) {
+                        true
+                    } else {
+                        val firstHash = cachedContentSha256(first.uri, hashCache)
+                        val secondHash = cachedContentSha256(second.uri, hashCache)
+                        firstHash != null && firstHash == secondHash
+                    }
+                    if (duplicate) union(firstIndex, secondIndex)
+                }
+            }
+            sameSizeItems.indices
+                .groupBy { index -> find(index) }
+                .values
+                .map { indices -> indices.map(sameSizeItems::get) }
+                .filter { duplicateItems -> duplicateItems.size > 1 }
+                .forEach { duplicateItems ->
+                    val retained = duplicateItems.minBy { it.id }
+                    groups += MediaDeduplicationGroup(
+                        retained = retained,
+                        duplicates = duplicateItems.filterNot { it.id == retained.id },
+                        mergedTagIds = duplicateItems.flatMapTo(mutableSetOf()) { item ->
+                            tagIdsByMedia[item.id].orEmpty()
+                        },
+                    )
+                }
+        }
+        MediaDeduplicationPlan(groups)
+    }
+
+    suspend fun applyDuplicateMediaPlan(
+        plan: MediaDeduplicationPlan,
+        filesAlreadyDeleted: Boolean,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ) = withContext(Dispatchers.IO) {
+        val duplicateCount = plan.duplicateItems.size
+        val total = (plan.groups.size + if (filesAlreadyDeleted) 0 else duplicateCount + 1).coerceAtLeast(1)
+        var completed = 0
+        onProgress(completed, total)
+        val coverByMediaId = dao.getAllAlbumCovers().groupBy { it.mediaId }
+        plan.groups.forEach { group ->
+            if (group.mergedTagIds.isNotEmpty()) {
+                dao.replaceTagsForMedia(group.retained.id, group.mergedTagIds)
+            }
+            group.duplicates.forEach { duplicate ->
+                coverByMediaId[duplicate.id].orEmpty().forEach { cover ->
+                    dao.upsertAlbumCover(cover.copy(mediaId = group.retained.id))
+                }
+            }
+            completed += 1
+            onProgress(completed, total)
+        }
+        if (!filesAlreadyDeleted) {
+            plan.duplicateItems.forEach { item ->
+                coroutineContext.ensureActive()
+                context.contentResolver.delete(item.uri, null, null)
+                completed += 1
+                onProgress(completed, total)
+            }
+        }
+        refresh()
+        onProgress(total, total)
+    }
+
     suspend fun updateImageColumns(value: Int) {
         preferences.updateImageColumns(value)
+    }
+
+    suspend fun updateMediaSortPreference(value: MediaSortPreference) {
+        preferences.updateMediaSortPreference(value)
     }
 
     suspend fun createTag(name: String, groupId: Long): Result<Long> = withContext(Dispatchers.IO) {
@@ -277,44 +389,44 @@ class LibraryRepository(
     ) = withContext(Dispatchers.IO) {
         if (items.isEmpty()) return@withContext
 
-        val existingLibrary = scanLibraryMedia()
-        val existingByFingerprint = existingLibrary.associateBy(::mediaFingerprint).toMutableMap()
+        val candidatesBySize = scanLibraryMedia()
+            .groupByTo(mutableMapOf(), MediaItem::sizeBytes)
+            .mapValuesTo(mutableMapOf()) { (_, candidates) -> candidates.toMutableList() }
+        val hashCache = mutableMapOf<Uri, String?>()
         val resolvedMediaIds = linkedSetOf<Long>()
         val targetRelativePath = libraryAlbumRelativePath(targetAlbumName)
 
-        items.forEachIndexed { index, item ->
-            val fingerprint = mediaFingerprint(item)
-            val existing = existingByFingerprint[fingerprint]
-            if (existing != null) {
-                persistMediaMetadata(
-                    mediaId = existing.id,
-                    dateTaken = item.dateTaken,
-                    dateAdded = item.dateAdded,
-                    dateModified = item.dateModified,
-                )
-                resolvedMediaIds += existing.id
-            } else {
-                val newId = copyUri(
-                    sourceUri = item.uri,
-                    targetRelativePath = targetRelativePath,
-                    displayName = item.displayName,
-                    mimeType = item.mimeType,
-                    dateTaken = item.dateTaken,
-                    dateAdded = item.dateAdded,
-                    dateModified = item.dateModified,
-                    copyTagIds = emptySet(),
-                )
-                val imported = item.copy(id = newId, albumKey = targetAlbumName, albumName = targetAlbumName)
-                existingByFingerprint[fingerprint] = imported
-                resolvedMediaIds += newId
+        try {
+            items.forEachIndexed { index, item ->
+                coroutineContext.ensureActive()
+                val existing = findContentDuplicate(item, candidatesBySize[item.sizeBytes].orEmpty(), hashCache)
+                if (existing != null) {
+                    resolvedMediaIds += existing.id
+                } else {
+                    val newId = copyUri(
+                        sourceUri = item.uri,
+                        targetRelativePath = targetRelativePath,
+                        displayName = item.displayName,
+                        mimeType = item.mimeType,
+                        dateTaken = item.dateTaken,
+                        dateAdded = item.dateAdded,
+                        dateModified = item.dateModified,
+                        copyTagIds = emptySet(),
+                    )
+                    val imported = item.copy(id = newId, albumKey = targetAlbumName, albumName = targetAlbumName)
+                    candidatesBySize.getOrPut(imported.sizeBytes) { mutableListOf() }.add(imported)
+                    resolvedMediaIds += newId
+                }
+                onProgress(index + 1, items.size)
             }
-            onProgress(index + 1, items.size)
+        } finally {
+            withContext(NonCancellable) {
+                if (tagIds.isNotEmpty()) {
+                    appendTagsToMediaIds(resolvedMediaIds.toList(), tagIds)
+                }
+                refresh()
+            }
         }
-
-        if (tagIds.isNotEmpty()) {
-            appendTagsToMediaIds(resolvedMediaIds.toList(), tagIds)
-        }
-        refresh()
     }
 
     suspend fun copyMediaToAlbum(
@@ -327,23 +439,27 @@ class LibraryRepository(
         val copyTimestamp = System.currentTimeMillis()
         val totalSteps = items.size + 1
         onProgress(0, totalSteps)
-        items.forEachIndexed { index, item ->
-            val dateTaken = if (preserveTimestamps) item.dateTaken else copyTimestamp
-            val dateAdded = if (preserveTimestamps) item.dateAdded else copyTimestamp
-            val dateModified = if (preserveTimestamps) item.dateModified else copyTimestamp
-            copyUri(
-                sourceUri = item.uri,
-                targetRelativePath = targetRelativePath,
-                displayName = item.displayName,
-                mimeType = item.mimeType,
-                dateTaken = dateTaken,
-                dateAdded = dateAdded,
-                dateModified = dateModified,
-                copyTagIds = emptySet(),
-            )
-            onProgress(index + 1, totalSteps)
+        try {
+            items.forEachIndexed { index, item ->
+                coroutineContext.ensureActive()
+                val dateTaken = if (preserveTimestamps) item.dateTaken else copyTimestamp
+                val dateAdded = if (preserveTimestamps) item.dateAdded else copyTimestamp
+                val dateModified = if (preserveTimestamps) item.dateModified else copyTimestamp
+                copyUri(
+                    sourceUri = item.uri,
+                    targetRelativePath = targetRelativePath,
+                    displayName = item.displayName,
+                    mimeType = item.mimeType,
+                    dateTaken = dateTaken,
+                    dateAdded = dateAdded,
+                    dateModified = dateModified,
+                    copyTagIds = emptySet(),
+                )
+                onProgress(index + 1, totalSteps)
+            }
+        } finally {
+            withContext(NonCancellable) { refresh() }
         }
-        refresh()
         onProgress(totalSteps, totalSteps)
     }
 
@@ -386,8 +502,10 @@ class LibraryRepository(
         val importedArchiveIds = mutableMapOf<String, Long>()
         val existingLibrary = scanLibraryMedia()
         onProgress(10, 100)
-        val existingByFingerprint = existingLibrary.associateBy(::mediaFingerprint).toMutableMap()
-        var existingBySha256: MutableMap<String, Long>? = null
+        val candidatesBySize = existingLibrary
+            .groupByTo(mutableMapOf(), MediaItem::sizeBytes)
+            .mapValuesTo(mutableMapOf()) { (_, candidates) -> candidates.toMutableList() }
+        val hashCache = mutableMapOf<Uri, String?>()
         var manifest: MigrationManifest? = null
         var processedMedia = 0
 
@@ -398,33 +516,7 @@ class LibraryRepository(
                     if (!entry.isDirectory) {
                         if (entry.name == "manifest.json") {
                             manifest = parseMigrationManifest(zip.readBytes().toString(Charsets.UTF_8))
-                            val manifestMedia = manifest?.media.orEmpty()
                             onProgress(15, 100)
-                            if (manifestMedia.any { !it.sha256.isNullOrBlank() }) {
-                                val metadataById = dao.getAllMediaMetadata().associateBy { it.mediaId }
-                                val candidateSizes = manifestMedia.map { it.sizeBytes }.filter { it > 0L }.toSet()
-                                existingBySha256 = mutableMapOf()
-                                existingLibrary.forEach { item ->
-                                    if (candidateSizes.isEmpty() || item.sizeBytes in candidateSizes) {
-                                        val metadata = metadataById[item.id]
-                                        val cached = metadata?.sha256?.takeIf { metadata.sizeBytes == item.sizeBytes }
-                                        val hash = cached ?: contentSha256(item.uri)
-                                        if (hash != null) {
-                                            existingBySha256?.set(hash, item.id)
-                                            if (cached == null) {
-                                                persistMediaMetadata(
-                                                    mediaId = item.id,
-                                                    dateTaken = metadata?.dateTaken ?: item.dateTaken,
-                                                    dateAdded = metadata?.dateAdded ?: item.dateAdded,
-                                                    dateModified = metadata?.dateModified ?: item.dateModified,
-                                                    sizeBytes = item.sizeBytes,
-                                                    sha256 = hash,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                         } else {
                             val currentManifest = manifest
                                 ?: throw IOException("迁移包缺少 manifest.json")
@@ -435,39 +527,48 @@ class LibraryRepository(
                             } else {
                                 manifestEntry.copy(dateModified = entry.time)
                             }
-                            val existingId = mediaEntry.sha256
-                                ?.let { existingBySha256?.get(it) }
-                                ?: existingByFingerprint[migrationFingerprint(mediaEntry)]?.id
-                            val resolvedMediaId = if (existingId != null) {
-                                persistMediaMetadata(
-                                    mediaId = existingId,
-                                    dateTaken = mediaEntry.dateTaken,
-                                    dateAdded = mediaEntry.dateAdded,
-                                    dateModified = mediaEntry.dateModified,
-                                    sizeBytes = mediaEntry.sizeBytes,
-                                    sha256 = mediaEntry.sha256,
-                                )
-                                appendTagsToMediaIds(
-                                    listOf(existingId),
-                                    resolveMigrationTagIds(
-                                        mediaEntry.tags,
-                                        groupIdCache,
-                                        tagIdCache,
-                                    ),
-                                )
-                                existingId
+                            val candidateItems = candidatesBySize[mediaEntry.sizeBytes]
+                                .orEmpty()
+                                .filter { candidate -> dimensionsMatch(candidate, mediaEntry.width, mediaEntry.height) }
+                            val tagIds = resolveMigrationTagIds(
+                                mediaEntry.tags,
+                                groupIdCache,
+                                tagIdCache,
+                            )
+                            val nameDuplicate = candidateItems.firstOrNull { candidate ->
+                                sameFileName(candidate.displayName, mediaEntry.displayName)
+                            }
+                            val resolvedMediaId = if (nameDuplicate != null) {
+                                drainZipEntryCancellable(zip)
+                                appendTagsToMediaIds(listOf(nameDuplicate.id), tagIds)
+                                nameDuplicate.id
                             } else {
-                                importMigrationMediaEntry(
+                                val imported = importMigrationMediaEntry(
                                     zip = zip,
                                     mediaEntry = mediaEntry,
-                                    groupIdCache = groupIdCache,
-                                    tagIdCache = tagIdCache,
-                                ).also { importedId ->
-                                    mediaEntry.sha256?.let { hash ->
-                                        existingBySha256?.set(hash, importedId)
+                                    calculateSha256 = candidateItems.isNotEmpty(),
+                                )
+                                var hashDuplicate: MediaItem? = null
+                                val importedHash = imported.sha256
+                                if (importedHash != null) {
+                                    for (candidate in candidateItems) {
+                                        if (cachedContentSha256(candidate.uri, hashCache) == importedHash) {
+                                            hashDuplicate = candidate
+                                            break
+                                        }
                                     }
-                                    existingByFingerprint[migrationFingerprint(mediaEntry)] =
-                                        migrationMediaItem(mediaEntry, importedId)
+                                }
+                                if (hashDuplicate != null) {
+                                    appendTagsToMediaIds(listOf(hashDuplicate.id), tagIds)
+                                    context.contentResolver.delete(imported.item.uri, null, null)
+                                    hashDuplicate.id
+                                } else {
+                                    if (tagIds.isNotEmpty()) {
+                                        dao.replaceTagsForMedia(imported.item.id, tagIds)
+                                    }
+                                    imported.sha256?.let { hash -> hashCache[imported.item.uri] = hash }
+                                    candidatesBySize.getOrPut(imported.item.sizeBytes) { mutableListOf() }.add(imported.item)
+                                    imported.item.id
                                 }
                             }
                             importedArchiveIds[entry.name] = resolvedMediaId
@@ -638,9 +739,8 @@ class LibraryRepository(
     private suspend fun importMigrationMediaEntry(
         zip: ZipInputStream,
         mediaEntry: MigrationMediaEntry,
-        groupIdCache: MutableMap<String, Long>,
-        tagIdCache: MutableMap<String, Long>,
-    ): Long {
+        calculateSha256: Boolean,
+    ): ImportedMigrationMedia {
         val targetUri = insertMediaStub(
             displayName = sanitizeFileName(mediaEntry.displayName, mediaEntry.mimeType),
             mimeType = mediaEntry.mimeType,
@@ -649,30 +749,34 @@ class LibraryRepository(
         ) ?: throw IOException("无法创建导入目标：${mediaEntry.displayName}")
 
         try {
+            val digest = if (calculateSha256) MessageDigest.getInstance("SHA-256") else null
             context.contentResolver.openOutputStream(targetUri)?.use { output ->
-                zip.copyTo(output)
+                val buffer = ByteArray(256 * 1024)
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val count = zip.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    digest?.update(buffer, 0, count)
+                }
             } ?: throw IOException("无法写入 ${mediaEntry.displayName}")
             finalizePendingItem(
                 uri = targetUri,
                 dateTaken = mediaEntry.dateTaken,
                 dateModified = mediaEntry.dateModified,
-                sizeBytes = mediaEntry.sizeBytes,
-                sha256 = mediaEntry.sha256,
             )
             val mediaId = ContentUris.parseId(targetUri)
-            val tagIds = resolveMigrationTagIds(mediaEntry.tags, groupIdCache, tagIdCache)
-            if (tagIds.isNotEmpty()) {
-                dao.replaceTagsForMedia(mediaId, tagIds)
-            }
             persistMediaMetadata(
                 mediaId = mediaId,
                 dateTaken = mediaEntry.dateTaken,
                 dateAdded = mediaEntry.dateAdded,
                 dateModified = mediaEntry.dateModified,
                 sizeBytes = mediaEntry.sizeBytes,
-                sha256 = mediaEntry.sha256,
             )
-            return mediaId
+            return ImportedMigrationMedia(
+                item = migrationMediaItem(mediaEntry, mediaId),
+                sha256 = digest?.digest()?.toHexString(),
+            )
         } catch (error: Throwable) {
             context.contentResolver.delete(targetUri, null, null)
             throw error
@@ -758,7 +862,6 @@ class LibraryRepository(
 
     private suspend fun readCurrentLibraryState(): LibraryExportState {
         val metadataById = dao.getAllMediaMetadata().associateBy { it.mediaId }.toMutableMap()
-        val mediaSha256 = mutableMapOf<Long, String>()
         val media = buildList {
             scanLibraryMedia().forEach { scanned ->
                 val metadata = metadataById[scanned.id]
@@ -769,21 +872,6 @@ class LibraryRepository(
                         dateModified = it.dateModified,
                     )
                 } ?: scanned
-                val cachedHash = metadata?.sha256?.takeIf { metadata.sizeBytes == scanned.sizeBytes }
-                val hash = cachedHash ?: contentSha256(scanned.uri)
-                if (hash != null) {
-                    mediaSha256[scanned.id] = hash
-                    if (cachedHash == null) {
-                        persistMediaMetadata(
-                            mediaId = scanned.id,
-                            dateTaken = resolved.dateTaken,
-                            dateAdded = resolved.dateAdded,
-                            dateModified = resolved.dateModified,
-                            sizeBytes = scanned.sizeBytes,
-                            sha256 = hash,
-                        )
-                    }
-                }
                 add(resolved)
             }
         }.sortedByDescending { it.sortTimestamp }
@@ -806,7 +894,6 @@ class LibraryRepository(
             tags = tags,
             mediaTags = mediaTagEntries,
             albumCovers = albumCovers,
-            mediaSha256 = mediaSha256,
         )
     }
     private suspend fun currentTagIdsOf(mediaId: Long): Set<Long> {
@@ -852,7 +939,7 @@ class LibraryRepository(
         try {
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
                 context.contentResolver.openOutputStream(targetUri)?.use { output ->
-                    input.copyTo(output)
+                    copyStreamCancellable(input, output)
                 } ?: throw IOException("无法写入目标文件")
             } ?: throw IOException("无法读取源文件")
             finalizePendingItem(
@@ -877,28 +964,6 @@ class LibraryRepository(
             context.contentResolver.delete(targetUri, null, null)
             throw error
         }
-    }
-
-    private fun mediaFingerprint(item: MediaItem): String {
-        return listOf(
-            item.displayName.lowercase(),
-            item.mimeType,
-            item.sizeBytes.toString(),
-            item.width.toString(),
-            item.height.toString(),
-            item.dateTaken.toString(),
-        ).joinToString("|")
-    }
-
-    private fun migrationFingerprint(item: MigrationMediaEntry): String {
-        return listOf(
-            item.displayName.lowercase(),
-            item.mimeType,
-            item.sizeBytes.toString(),
-            item.width.toString(),
-            item.height.toString(),
-            item.dateTaken.toString(),
-        ).joinToString("|")
     }
 
     private fun migrationMediaItem(item: MigrationMediaEntry, mediaId: Long): MediaItem {
@@ -952,12 +1017,31 @@ class LibraryRepository(
         return context.contentResolver.insert(collection, values)
     }
 
+    private suspend fun drainZipEntryCancellable(zip: ZipInputStream) {
+        val buffer = ByteArray(256 * 1024)
+        while (true) {
+            coroutineContext.ensureActive()
+            if (zip.read(buffer) < 0) break
+        }
+    }
+
+    private suspend fun copyStreamCancellable(
+        input: java.io.InputStream,
+        output: java.io.OutputStream,
+    ) {
+        val buffer = ByteArray(256 * 1024)
+        while (true) {
+            coroutineContext.ensureActive()
+            val count = input.read(buffer)
+            if (count < 0) break
+            output.write(buffer, 0, count)
+        }
+    }
+
     private fun finalizePendingItem(
         uri: Uri,
         dateTaken: Long,
         dateModified: Long,
-        sizeBytes: Long = 0L,
-        sha256: String? = null,
     ) {
         setFileLastModified(uri, dateModified)
         if (dateTaken > 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1023,21 +1107,57 @@ class LibraryRepository(
         }.getOrDefault(false)
     }
 
-    private fun contentSha256(uri: Uri): String? {
+    private suspend fun contentSha256(uri: Uri): String? {
         return context.contentResolver.openInputStream(uri)?.use { source ->
             val digest = MessageDigest.getInstance("SHA-256")
             BufferedInputStream(source).use { input ->
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                 while (true) {
+                    coroutineContext.ensureActive()
                     val count = input.read(buffer)
                     if (count < 0) break
                     digest.update(buffer, 0, count)
                 }
             }
-            digest.digest().joinToString("") { byte ->
-                "%02x".format(byte.toInt() and 0xff)
-            }
+            digest.digest().toHexString()
         }
+    }
+
+    private suspend fun cachedContentSha256(
+        uri: Uri,
+        hashCache: MutableMap<Uri, String?>,
+    ): String? {
+        if (hashCache.containsKey(uri)) return hashCache[uri]
+        return contentSha256(uri).also { hash -> hashCache[uri] = hash }
+    }
+
+    private suspend fun findContentDuplicate(
+        item: MediaItem,
+        candidates: List<MediaItem>,
+        hashCache: MutableMap<Uri, String?>,
+    ): MediaItem? {
+        val matchingCandidates = candidates.filter { candidate -> dimensionsMatch(item, candidate) }
+        if (matchingCandidates.isEmpty()) return null
+        matchingCandidates.firstOrNull { candidate ->
+            sameFileName(item.displayName, candidate.displayName)
+        }?.let { return it }
+        val itemHash = cachedContentSha256(item.uri, hashCache) ?: return null
+        return matchingCandidates.firstOrNull { candidate ->
+            cachedContentSha256(candidate.uri, hashCache) == itemHash
+        }
+    }
+
+    private fun sameFileName(first: String, second: String): Boolean {
+        return first.equals(second, ignoreCase = true)
+    }
+
+    private fun dimensionsMatch(first: MediaItem, second: MediaItem): Boolean {
+        return dimensionsMatch(first, second.width, second.height)
+    }
+
+    private fun dimensionsMatch(item: MediaItem, width: Int, height: Int): Boolean {
+        val dimensionsKnown = item.width > 0 && item.height > 0 && width > 0 && height > 0
+        return !dimensionsKnown || item.width == width && item.height == height
     }
 
     private fun scanDeviceMedia(): List<MediaItem> = scanMedia(
@@ -1217,7 +1337,6 @@ class LibraryRepository(
                     .put("width", item.width)
                     .put("height", item.height)
                     .put("sizeBytes", item.sizeBytes)
-                    .put("sha256", state.mediaSha256[item.id])
                     .put(
                         "tags",
                         JSONArray(
@@ -1478,6 +1597,11 @@ private data class SourceMediaMetadata(
     val dateModified: Long,
 )
 
+private data class ImportedMigrationMedia(
+    val item: MediaItem,
+    val sha256: String?,
+)
+
 private data class ExportTag(
     val name: String,
     val groupName: String,
@@ -1490,7 +1614,6 @@ private data class LibraryExportState(
     val tags: List<TagEntity>,
     val mediaTags: Map<Long, Set<ExportTag>>,
     val albumCovers: Map<String, Long>,
-    val mediaSha256: Map<Long, String>,
 )
 
 private data class MigrationManifest(
@@ -1540,4 +1663,8 @@ private fun android.database.Cursor.getStringOrNull(columnName: String): String?
 private fun android.database.Cursor.getLongOrZero(columnName: String): Long {
     val index = getColumnIndex(columnName)
     return if (index >= 0 && !isNull(index)) getLong(index) else 0L
+}
+
+private fun ByteArray.toHexString(): String = joinToString("") { byte ->
+    "%02x".format(byte.toInt() and 0xff)
 }

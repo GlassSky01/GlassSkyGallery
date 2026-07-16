@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Delete
@@ -61,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -81,6 +84,9 @@ import androidx.compose.ui.unit.dp
 import com.glasssky.privateapp.glassskygallery.data.db.TagEntity
 import com.glasssky.privateapp.glassskygallery.data.model.LibrarySnapshot
 import com.glasssky.privateapp.glassskygallery.data.model.MediaItem
+import com.glasssky.privateapp.glassskygallery.data.repo.MediaSortDirection
+import com.glasssky.privateapp.glassskygallery.data.repo.MediaSortField
+import com.glasssky.privateapp.glassskygallery.data.repo.MediaSortPreference
 import kotlin.math.roundToInt
 
 private const val DETAIL_TOP_BAR_TEXT_SCALE = 1.2f
@@ -290,15 +296,21 @@ fun AlbumTopBar(
     allowAlbumActions: Boolean,
     editable: Boolean,
     expanded: Boolean,
+    sortPreference: MediaSortPreference,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onToggleExpanded: () -> Unit,
     onDismissMenu: () -> Unit,
     onSelect: () -> Unit,
+    onDeduplicate: () -> Unit,
     onChangeCover: () -> Unit,
     onRename: () -> Unit,
-    onSort: (SortMode) -> Unit,
+    onSortField: (MediaSortField) -> Unit,
 ) {
+    var sortExpanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(expanded) {
+        if (!expanded) sortExpanded = false
+    }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -338,13 +350,47 @@ fun AlbumTopBar(
                     if (editable) {
                         DropdownMenuItem(text = { Text("选择") }, onClick = onSelect)
                     }
+                    DropdownMenuItem(text = { Text("去重") }, onClick = onDeduplicate)
+                    DropdownMenuItem(
+                        text = { Text("排序<>") },
+                        onClick = { sortExpanded = !sortExpanded },
+                    )
+                    if (sortExpanded) {
+                        MediaSortField.entries.forEach { field ->
+                            val selected = sortPreference.field == field
+                            val selectedColor = Color(0xFF2D7CFF)
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = field.label,
+                                            modifier = Modifier.weight(1f),
+                                            color = if (selected) selectedColor else MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = if (sortPreference.direction == MediaSortDirection.Descending) {
+                                                    Icons.Rounded.KeyboardArrowDown
+                                                } else {
+                                                    Icons.Rounded.KeyboardArrowUp
+                                                },
+                                                contentDescription = if (sortPreference.direction == MediaSortDirection.Descending) "递减" else "递增",
+                                                tint = selectedColor,
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = { onSortField(field) },
+                            )
+                        }
+                    }
                     if (allowAlbumActions) {
                         DropdownMenuItem(text = { Text("更换图集封面") }, onClick = onChangeCover)
                         DropdownMenuItem(text = { Text("重命名图集") }, onClick = onRename)
                     }
-                    DropdownMenuItem(text = { Text("按最新排序") }, onClick = { onSort(SortMode.NewestFirst) })
-                    DropdownMenuItem(text = { Text("按最早排序") }, onClick = { onSort(SortMode.OldestFirst) })
-                    DropdownMenuItem(text = { Text("按名称排序") }, onClick = { onSort(SortMode.Name) })
                 }
             }
         }
