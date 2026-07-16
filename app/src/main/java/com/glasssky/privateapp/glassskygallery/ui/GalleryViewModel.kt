@@ -60,6 +60,7 @@ sealed interface Route {
         val itemsOverride: List<MediaItem>? = null,
         val editable: Boolean = false,
         val backTab: BottomTab = BottomTab.Albums,
+        val isFilenameSearch: Boolean = false,
     ) : Route
     data class Detail(
         val items: List<MediaItem>,
@@ -230,6 +231,16 @@ class GalleryViewModel(
         }
     }
 
+    fun openFilenameSearch() {
+        _uiState.update { state ->
+            val route = state.route as? Route.Album ?: return@update state
+            state.copy(
+                route = route.copy(isFilenameSearch = true),
+                detailReturnRequest = null,
+            )
+        }
+    }
+
     fun openDetail(
         items: List<MediaItem>,
         index: Int,
@@ -387,7 +398,11 @@ class GalleryViewModel(
                 }
 
                 is Route.Album -> state.copy(
-                    route = Route.Home(route.backTab),
+                    route = if (route.isFilenameSearch) {
+                        route.copy(isFilenameSearch = false)
+                    } else {
+                        Route.Home(route.backTab)
+                    },
                     detailReturnRequest = null,
                 )
 

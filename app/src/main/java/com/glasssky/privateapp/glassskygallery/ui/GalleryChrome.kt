@@ -59,6 +59,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,12 +68,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -292,8 +296,11 @@ fun SearchTagSummaryRow(
 fun AlbumTopBar(
     title: String,
     count: Int,
+    searchMode: Boolean,
+    searchQuery: String,
     coverPickMode: Boolean,
     allowAlbumActions: Boolean,
+    allowDeduplication: Boolean,
     editable: Boolean,
     expanded: Boolean,
     sortPreference: MediaSortPreference,
@@ -302,12 +309,18 @@ fun AlbumTopBar(
     onToggleExpanded: () -> Unit,
     onDismissMenu: () -> Unit,
     onSelect: () -> Unit,
+    onSearch: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
     onDeduplicate: () -> Unit,
     onChangeCover: () -> Unit,
     onRename: () -> Unit,
     onSortField: (MediaSortField) -> Unit,
 ) {
     var sortExpanded by rememberSaveable { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(searchMode) {
+        if (searchMode) searchFocusRequester.requestFocus()
+    }
     LaunchedEffect(expanded) {
         if (!expanded) sortExpanded = false
     }
@@ -325,9 +338,21 @@ fun AlbumTopBar(
             IconButton(onClick = onBack) {
                 Icon(Icons.Rounded.ArrowBack, contentDescription = "返回")
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("$count 项", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (searchMode) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(searchFocusRequester),
+                    singleLine = true,
+                    placeholder = { Text("搜索图片名称") },
+                )
+            } else {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("$count 项", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             if (coverPickMode) {
                 Text(
@@ -350,7 +375,12 @@ fun AlbumTopBar(
                     if (editable) {
                         DropdownMenuItem(text = { Text("选择") }, onClick = onSelect)
                     }
-                    DropdownMenuItem(text = { Text("去重") }, onClick = onDeduplicate)
+                    if (!searchMode) {
+                        DropdownMenuItem(text = { Text("搜索") }, onClick = onSearch)
+                    }
+                    if (allowDeduplication) {
+                        DropdownMenuItem(text = { Text("去重") }, onClick = onDeduplicate)
+                    }
                     DropdownMenuItem(
                         text = { Text("排序<>") },
                         onClick = { sortExpanded = !sortExpanded },

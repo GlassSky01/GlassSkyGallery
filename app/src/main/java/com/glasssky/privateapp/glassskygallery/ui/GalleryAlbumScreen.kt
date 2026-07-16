@@ -81,9 +81,12 @@ fun AlbumScreen(
     snapshot: LibrarySnapshot,
     sortPreference: MediaSortPreference,
     editable: Boolean,
+    searchMode: Boolean,
+    allowDeduplication: Boolean,
     gridState: LazyGridState,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onSearch: () -> Unit,
     onDeduplicate: (List<MediaItem>) -> Unit,
     onSetSortField: (MediaSortField) -> Unit,
     onOpenDetail: (List<MediaItem>, Int, String, Set<Long>?, Map<Long, Rect>) -> Unit,
@@ -116,6 +119,7 @@ fun AlbumScreen(
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var coverPickMode by rememberSaveable { mutableStateOf(false) }
     var albumMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     val previewBounds = remember { mutableMapOf<Long, Rect>() }
     val displayedSelectionMode = selectionIdsOverride != null || detailReturnRequest?.selectedIds != null || selectionMode
     val displayedSelectedIds = selectionIdsOverride ?: detailReturnRequest?.selectedIds ?: selectedIds
@@ -123,7 +127,19 @@ fun AlbumScreen(
     val gapPx = with(LocalDensity.current) { 1.dp.toPx() }
     val allowImportSelection = !editable
     val selectionEnabled = editable || allowImportSelection
-    val sortedItems = remember(items, sortPreference) { sortItems(items, sortPreference) }
+    val filteredItems = remember(items, searchMode, searchQuery) {
+        if (!searchMode) {
+            items
+        } else {
+            val normalizedQuery = searchQuery.trim()
+            if (normalizedQuery.isEmpty()) {
+                items
+            } else {
+                items.filter { item -> item.displayName.contains(normalizedQuery, ignoreCase = true) }
+            }
+        }
+    }
+    val sortedItems = remember(filteredItems, sortPreference) { sortItems(filteredItems, sortPreference) }
     val gridItems = remember(sortedItems) { sortedItems.reversed() }
     val scrollScope = rememberCoroutineScope()
     val selectedItems = remember(gridItems, displayedSelectedIds) { gridItems.filter { it.id in displayedSelectedIds } }
@@ -432,8 +448,11 @@ fun AlbumScreen(
                 AlbumTopBar(
                     title = title,
                     count = sortedItems.size,
+                    searchMode = searchMode,
+                    searchQuery = searchQuery,
                     coverPickMode = coverPickMode,
                     allowAlbumActions = false,
+                    allowDeduplication = allowDeduplication,
                     editable = selectionEnabled,
                     expanded = albumMenuExpanded,
                     sortPreference = sortPreference,
@@ -446,6 +465,11 @@ fun AlbumScreen(
                         selectionMode = true
                         selectedIds = emptySet()
                     },
+                    onSearch = {
+                        albumMenuExpanded = false
+                        onSearch()
+                    },
+                    onSearchQueryChange = { searchQuery = it },
                     onDeduplicate = {
                         albumMenuExpanded = false
                         onDeduplicate(sortedItems)

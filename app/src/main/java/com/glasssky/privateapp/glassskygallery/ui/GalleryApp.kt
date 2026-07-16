@@ -110,6 +110,8 @@ fun GalleryApp(viewModel: GalleryViewModel) {
             AnimatedContent(
                 targetState = backgroundRoute,
                 transitionSpec = {
+                    val initialAlbum = initialState as? Route.Album
+                    val targetAlbum = targetState as? Route.Album
                     when {
                         initialState is Route.Home && targetState is Route.Album -> {
                             slideInHorizontally(
@@ -131,6 +133,28 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                             )
                         }
 
+                        initialAlbum != null && targetAlbum != null &&
+                            !initialAlbum.isFilenameSearch && targetAlbum.isFilenameSearch -> {
+                            slideInHorizontally(
+                                animationSpec = tween(GALLERY_ROUTE_TRANSITION_DURATION_MS),
+                                initialOffsetX = { width -> width },
+                            ) togetherWith slideOutHorizontally(
+                                animationSpec = tween(GALLERY_ROUTE_TRANSITION_DURATION_MS),
+                                targetOffsetX = { width -> -width },
+                            )
+                        }
+
+                        initialAlbum != null && targetAlbum != null &&
+                            initialAlbum.isFilenameSearch && !targetAlbum.isFilenameSearch -> {
+                            slideInHorizontally(
+                                animationSpec = tween(GALLERY_ROUTE_TRANSITION_DURATION_MS),
+                                initialOffsetX = { width -> -width },
+                            ) togetherWith slideOutHorizontally(
+                                animationSpec = tween(GALLERY_ROUTE_TRANSITION_DURATION_MS),
+                                targetOffsetX = { width -> width },
+                            )
+                        }
+
                         else -> EnterTransition.None togetherWith ExitTransition.None
                     }
                 },
@@ -142,6 +166,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                             route.albumKey.orEmpty(),
                             route.categoryKey.orEmpty(),
                             route.title,
+                            route.isFilenameSearch.toString(),
                         ).joinToString("|")
                         is Route.Detail -> "detail"
                     }
@@ -213,6 +238,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                         route.albumKey.orEmpty(),
                         route.categoryKey.orEmpty(),
                         route.title,
+                        route.isFilenameSearch.toString(),
                         uiState.sortPreference.field.name,
                         uiState.sortPreference.direction.name,
                     ).joinToString("|")
@@ -230,9 +256,12 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                         snapshot = uiState.snapshot,
                         sortPreference = uiState.sortPreference,
                         editable = route.editable,
+                        searchMode = route.isFilenameSearch,
+                        allowDeduplication = route.albumKey == null,
                         gridState = albumGridState,
                         onBack = viewModel::navigateBack,
                         onRefresh = viewModel::refreshApp,
+                        onSearch = viewModel::openFilenameSearch,
                         onDeduplicate = viewModel::deduplicateAlbum,
                         onSetSortField = viewModel::setSortField,
                         onOpenDetail = viewModel::openDetail,
@@ -325,6 +354,7 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                                 previewRoute.albumKey.orEmpty(),
                                 previewRoute.categoryKey.orEmpty(),
                                 previewRoute.title,
+                                previewRoute.isFilenameSearch.toString(),
                                 uiState.sortPreference.field.name,
                                 uiState.sortPreference.direction.name,
                             ).joinToString("|")
@@ -342,9 +372,12 @@ fun GalleryApp(viewModel: GalleryViewModel) {
                                 snapshot = uiState.snapshot,
                                 sortPreference = uiState.sortPreference,
                                 editable = previewRoute.editable,
+                                searchMode = previewRoute.isFilenameSearch,
+                                allowDeduplication = previewRoute.albumKey == null,
                                 gridState = albumGridState,
                                 onBack = {},
                                 onRefresh = viewModel::refreshApp,
+                                onSearch = {},
                                 onDeduplicate = viewModel::deduplicateAlbum,
                                 onSetSortField = viewModel::setSortField,
                                 onOpenDetail = viewModel::openDetail,
